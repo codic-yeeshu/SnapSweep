@@ -12,10 +12,17 @@ Single source of truth for AI coding agents working in this repository.
 
 ## Commands & Verification
 
-Run from the repository root (`/Users/amyeeshu/Desktop/SnapSweep`):
+**CI-first workflow (default):** The local machine is slow for Android Gradle builds, so **do not** run local `./gradlew` builds or tests by default and **do not** push feature/fix work directly to `main`:
+
+1. Create a new branch (e.g., `feat/<name>` or `fix/<name>`) and push it to GitHub.
+2. Let GitHub Actions (`CI Build & Test`, `.github/workflows/ci.yml`) run `./gradlew testDebugUnitTest assembleDebug` on that branch (verify via `gh run watch`).
+3. Once CI is green, open a Pull Request into `main` (`gh pr create`) instead of pushing directly to `main`.
+4. Only trigger `.github/workflows/release.yml` (`workflow_dispatch`) when the user asks to cut a GitHub Release APK.
+
+Local commands (use only when explicitly requested):
 
 ```bash
-# Run JVM unit tests (fast, no emulator required)
+# Run JVM unit tests
 ./gradlew testDebugUnitTest
 
 # Build minified release APK (outputs app/build/outputs/apk/release/app-release.apk)
@@ -57,7 +64,7 @@ All Kotlin sources live under `app/src/main/kotlin/com/snapsweep/app/` (and unit
 - **MediaStore & SQLite query safety**: Always filter MediaStore queries with `IS_TRASHED = 0 AND IS_PENDING = 0`, chunk `IN (...)` clauses to `<= 400` bind parameters, prune externally deleted staged photo IDs cleanly, and handle SQLite schema migrations safely if `DB_VERSION` ever increases.
 - **Smooth 120Hz UX & touch handling**: Keep optimistic UI updates on swipes snappy, keep theme colors centralized in `ui/theme/Color.kt`, and guard interactive overlays on `SwipeCard` (like the Share button) so tapping them never triggers an accidental swipe.
 - **Native sharing**: Share photos via `SharePhotoHelper` (`Intent.ACTION_SEND` + `ClipData` + `Intent.FLAG_GRANT_READ_URI_PERMISSION`).
-- **Tests**: Any non-trivial change to batching, undo, persistence, filtering, or trash-commit logic must add or update unit tests in `SnapSweepViewModelTest.kt` and pass `./gradlew testDebugUnitTest`.
+- **Tests**: Any non-trivial change to batching, undo, persistence, filtering, or trash-commit logic must add or update unit tests in `SnapSweepViewModelTest.kt` and pass GitHub Actions CI (`./gradlew testDebugUnitTest assembleDebug`) on a feature branch before opening a PR to `main`.
 
 ---
 
