@@ -1,0 +1,435 @@
+package com.snapsweep.app.ui.swipe
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.snapsweep.app.domain.PhotoItem
+import com.snapsweep.app.domain.formatFileSize
+import com.snapsweep.app.domain.formatPhotoDate
+import com.snapsweep.app.ui.common.sharePhoto
+import com.snapsweep.app.ui.theme.KeepGreen
+import com.snapsweep.app.ui.theme.SurfaceBorder
+import com.snapsweep.app.ui.theme.SurfaceDark
+import com.snapsweep.app.ui.theme.TextPrimary
+import com.snapsweep.app.ui.theme.TextSecondary
+import com.snapsweep.app.ui.theme.TrashRed
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+
+@Composable
+fun SwipePhotoCard(
+    photo: PhotoItem,
+    isInteractive: Boolean,
+    onSwipedKeep: () -> Unit,
+    onSwipedTrash: () -> Unit,
+    onDragProgressChanged: (Float) -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+
+    var cardSize by remember { mutableStateOf(IntSize.Zero) }
+    val offsetX = remember(photo.id) { Animatable(0f) }
+    val offsetY = remember(photo.id) { Animatable(0f) }
+    var zoomScale by remember(photo.id) { mutableFloatStateOf(1f) }
+    var zoomPan by remember(photo.id) { mutableStateOf(Offset.Zero) }
+    var isDismissing by remember(photo.id) { mutableStateOf(false) }
+
+    val widthPx = cardSize.width.toFloat().coerceAtLeast(1f)
+    val swipeThreshold = widthPx * 0.28f
+    val dragProgress = (offsetX.value / swipeThreshold).coerceIn(-1f, 1f)
+
+    LaunchedEffect(dragProgress) {
+        if (isInteractive) {
+            onDragProgressChanged(abs(dragProgress))
+        }
+    }
+
+    val cardShape = RoundedCornerShape(24.dp)
+    val rotationDegrees = if (zoomScale <= 1.02f) (offsetX.value / widthPx) * 12f else 0f
+
+    val borderColor = when {
+        dragProgress > 0.12f -> KeepGreen.copy(alpha = (dragProgress * 0.9f).coerceIn(0f, 1f))
+        dragProgress < -0.12f -> TrashRed.copy(alpha = (-dragProgress * 0.9f).coerceIn(0f, 1f))
+        else -> SurfaceBorder
+    }
+
+    val gestureModifier = if (isInteractive) {
+        Modifier
+            .pointerInput(photo.id) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        if (isDismissing) return@detectTapGestures
+                        if (zoomScale > 1.05f) {
+                            zoomScale = 1f
+                            zoomPan = Offset.Zero
+                        } else {
+                            zoomScale = 2.5f
+                            zoomPan = Offset.Zero
+                        }
+                    },
+                )
+            }
+            .pointerInput(photo.id) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = true)
+                    val velocityTracker = VelocityTracker()
+                    var didSwipeDrag = false
+                    var usedMultiTouch = false
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.isEmpty()) break
+                        if (isDismissing) continue
+
+                        if (pressed.size >= 2) {
+                            usedMultiTouch = true
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            val newScale = (zoomScale * zoomChange).coerceIn(1f, 4f)
+                            zoomScale = newScale
+                            if (newScale > 1.02f) {
+                                zoomPan = clampPan(zoomPan + panChange, newScale, cardSize)
+                            } else {
+                                zoomPan = Offset.Zero
+                            }
+                            if (offsetX.value != 0f || offsetY.value != 0f) {
+                                scope.launch {
+                                    offsetX.snapTo(0f)
+                                    offsetY.snapTo(0f)
+                                }
+                            }
+                            event.changes.forEach { it.consume() }
+                        } else if (zoomScale > 1.02f) {
+                            val change = pressed.first()
+                            val delta = change.positionChange()
+                            if (delta != Offset.Zero) {
+                                zoomPan = clampPan(zoomPan + delta, zoomScale, cardSize)
+                                change.consume()
+                            }
+                        } else if (!usedMultiTouch) {
+                            val change = pressed.first()
+                            val delta = change.positionChange()
+                            if (delta != Offset.Zero) {
+                                didSwipeDrag = true
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                scope.launch {
+                                    offsetX.snapTo(offsetX.value + delta.x)
+                                    offsetY.snapTo(offsetY.value + delta.y * 0.25f)
+                                }
+                                change.consume()
+                            }
+                        }
+                    }
+
+                    if (didSwipeDrag && !usedMultiTouch && zoomScale <= 1.02f && !isDismissing) {
+                        val velocityX = velocityTracker.calculateVelocity().x
+                        val currentX = offsetX.value
+                        val minFlickDistance = widthPx * 0.10f
+                        val shouldKeep = currentX > swipeThreshold ||
+                            (velocityX > 900f && currentX > minFlickDistance)
+                        val shouldTrash = currentX < -swipeThreshold ||
+                            (velocityX < -900f && currentX < -minFlickDistance)
+
+                        when {
+                            shouldKeep -> {
+                                isDismissing = true
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch {
+                                    offsetX.animateTo(
+                                        targetValue = widthPx * 1.45f,
+                                        animationSpec = tween(durationMillis = 165),
+                                    )
+                                    onSwipedKeep()
+                                }
+                            }
+                            shouldTrash -> {
+                                isDismissing = true
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                scope.launch {
+                                    offsetX.animateTo(
+                                        targetValue = -widthPx * 1.45f,
+                                        animationSpec = tween(durationMillis = 165),
+                                    )
+                                    onSwipedTrash()
+                                }
+                            }
+                            else -> {
+                                scope.launch {
+                                    launch {
+                                        offsetX.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                stiffness = Spring.StiffnessMedium,
+                                            ),
+                                        )
+                                    }
+                                    launch {
+                                        offsetY.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                stiffness = Spring.StiffnessMedium,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = modifier
+            .onSizeChanged { cardSize = it }
+            .graphicsLayer {
+                translationX = offsetX.value
+                translationY = offsetY.value
+                rotationZ = rotationDegrees
+            }
+            .clip(cardShape)
+            .background(SurfaceDark)
+            .border(width = 1.5.dp, color = borderColor, shape = cardShape)
+            .then(gestureModifier),
+    ) {
+        AsyncImage(
+            model = remember(photo.contentUriString) {
+                ImageRequest.Builder(context)
+                    .data(photo.contentUriString)
+                    .crossfade(false)
+                    .build()
+            },
+            contentDescription = photo.displayName,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = zoomScale
+                    scaleY = zoomScale
+                    translationX = zoomPan.x
+                    translationY = zoomPan.y
+                },
+        )
+
+        // Subtle swipe tint overlay
+        if (abs(dragProgress) > 0.08f) {
+            val tint = if (dragProgress > 0f) KeepGreen else TrashRed
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(tint.copy(alpha = (abs(dragProgress) * 0.16f).coerceIn(0f, 0.20f))),
+            )
+        }
+
+        // KEEP stamp (top-left when dragging right)
+        if (dragProgress > 0.15f) {
+            SwipeStampBadge(
+                label = "KEEP",
+                color = KeepGreen,
+                alpha = ((dragProgress - 0.15f) / 0.55f).coerceIn(0f, 1f),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(24.dp)
+                    .rotate(-12f),
+            )
+        }
+
+        // TRASH stamp (top-right when dragging left)
+        if (dragProgress < -0.15f) {
+            SwipeStampBadge(
+                label = "TRASH",
+                color = TrashRed,
+                alpha = ((-dragProgress - 0.15f) / 0.55f).coerceIn(0f, 1f),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(24.dp)
+                    .rotate(12f),
+            )
+        }
+
+        // Zoom indicator pill
+        if (zoomScale > 1.05f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 16.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = String.format("%.1fx • Double-tap to reset", zoomScale),
+                    color = TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+
+        // Subtle bottom metadata bar with quick Share button
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            Color.Black.copy(alpha = 0.78f),
+                            Color.Black.copy(alpha = 0.92f),
+                        ),
+                    ),
+                )
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = formatPhotoDate(photo.dateTakenMillis),
+                    color = TextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = photo.bucketName,
+                        color = TextSecondary,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Text(text = "•", color = TextSecondary, fontSize = 13.sp)
+                    Text(
+                        text = formatFileSize(photo.sizeBytes),
+                        color = TextSecondary,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            if (isInteractive) {
+                IconButton(
+                    onClick = { sharePhoto(context, photo) },
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.14f)),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = "Share photo",
+                        tint = TextPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwipeStampBadge(
+    label: String,
+    color: Color,
+    alpha: Float,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .graphicsLayer { this.alpha = alpha }
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color.Black.copy(alpha = 0.65f))
+            .border(width = 2.5.dp, color = color, shape = RoundedCornerShape(10.dp))
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+    ) {
+        Text(
+            text = label,
+            color = color,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = 2.sp,
+        )
+    }
+}
+
+private fun clampPan(pan: Offset, scale: Float, containerSize: IntSize): Offset {
+    if (scale <= 1f || containerSize == IntSize.Zero) return Offset.Zero
+    val maxX = ((containerSize.width * scale) - containerSize.width) / 2f
+    val maxY = ((containerSize.height * scale) - containerSize.height) / 2f
+    return Offset(
+        x = pan.x.coerceIn(-maxX, maxX),
+        y = pan.y.coerceIn(-maxY, maxY),
+    )
+}
