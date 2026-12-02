@@ -30,6 +30,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -41,14 +43,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.snapsweep.app.domain.AppSettings
 import com.snapsweep.app.domain.FolderInfo
+import com.snapsweep.app.domain.MediaFilter
 import com.snapsweep.app.domain.SortOrder
 import com.snapsweep.app.domain.formatFileSize
+import com.snapsweep.app.domain.formatPlaybackSpeed
 import com.snapsweep.app.ui.theme.AccentWhite
 import com.snapsweep.app.ui.theme.AmoledBlack
 import com.snapsweep.app.ui.theme.KeepGreen
@@ -65,6 +68,13 @@ import kotlin.math.roundToInt
 fun SettingsScreen(
     settings: AppSettings,
     folders: List<FolderInfo>,
+    needsVideoPermission: Boolean,
+    onRequestVideoPermission: () -> Unit,
+    onMediaFilterChange: (MediaFilter) -> Unit,
+    onAutoplayVideosChange: (Boolean) -> Unit,
+    onStartVideosMutedChange: (Boolean) -> Unit,
+    onLoopVideosChange: (Boolean) -> Unit,
+    onDefaultPlaybackSpeedChange: (Float) -> Unit,
     onBatchSizeChange: (Int) -> Unit,
     onSortOrderChange: (SortOrder) -> Unit,
     onToggleFolder: (String) -> Unit,
@@ -112,6 +122,96 @@ fun SettingsScreen(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            // Media Type Section
+            item {
+                SettingsCard(title = "Media Type") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OptionChip(
+                            label = "Both",
+                            selected = settings.mediaFilter == MediaFilter.BOTH,
+                            onClick = { onMediaFilterChange(MediaFilter.BOTH) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        OptionChip(
+                            label = "Photos",
+                            selected = settings.mediaFilter == MediaFilter.PHOTOS_ONLY,
+                            onClick = { onMediaFilterChange(MediaFilter.PHOTOS_ONLY) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        OptionChip(
+                            label = "Videos",
+                            selected = settings.mediaFilter == MediaFilter.VIDEOS_ONLY,
+                            onClick = { onMediaFilterChange(MediaFilter.VIDEOS_ONLY) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    if (needsVideoPermission) {
+                        OutlinedButton(
+                            onClick = onRequestVideoPermission,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text(
+                                text = "Grant Video Access",
+                                color = AccentWhite,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Video Playback Section (shown when videos are enabled)
+            if (settings.mediaFilter != MediaFilter.PHOTOS_ONLY) {
+                item {
+                    SettingsCard(title = "Video Playback") {
+                        SettingsSwitchRow(
+                            title = "Autoplay videos",
+                            subtitle = "Start playing as soon as a video card appears",
+                            checked = settings.autoplayVideos,
+                            onCheckedChange = onAutoplayVideosChange,
+                        )
+                        HorizontalDivider(color = SurfaceBorder)
+                        SettingsSwitchRow(
+                            title = "Start videos muted",
+                            subtitle = "Tap the volume icon on any card to unmute",
+                            checked = settings.startVideosMuted,
+                            onCheckedChange = onStartVideosMutedChange,
+                        )
+                        HorizontalDivider(color = SurfaceBorder)
+                        SettingsSwitchRow(
+                            title = "Loop videos",
+                            subtitle = "Replay automatically when playback ends",
+                            checked = settings.loopVideos,
+                            onCheckedChange = onLoopVideosChange,
+                        )
+                        HorizontalDivider(color = SurfaceBorder)
+                        Text(
+                            text = "Default playback speed",
+                            color = TextSecondary,
+                            fontSize = 13.sp,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            AppSettings.PLAYBACK_SPEEDS.forEach { speed ->
+                                OptionChip(
+                                    label = formatPlaybackSpeed(speed),
+                                    selected = settings.defaultPlaybackSpeed == speed,
+                                    onClick = { onDefaultPlaybackSpeedChange(speed) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Batch Size Section
             item {
                 SettingsCard(title = "Batch Size") {
@@ -121,12 +221,12 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Photos per batch before review",
+                            text = "Items per batch before review",
                             color = TextSecondary,
                             fontSize = 13.sp,
                         )
                         Text(
-                            text = "${sliderValue.roundToInt()} photos",
+                            text = "${sliderValue.roundToInt()} items",
                             color = TextPrimary,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
@@ -179,18 +279,18 @@ fun SettingsScreen(
 
             // Sort Order Section
             item {
-                SettingsCard(title = "Photo Order") {
+                SettingsCard(title = "Sort Order") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        SortOrderChip(
+                        OptionChip(
                             label = "Newest first",
                             selected = settings.sortOrder == SortOrder.NEWEST_FIRST,
                             onClick = { onSortOrderChange(SortOrder.NEWEST_FIRST) },
                             modifier = Modifier.weight(1f),
                         )
-                        SortOrderChip(
+                        OptionChip(
                             label = "Oldest first",
                             selected = settings.sortOrder == SortOrder.OLDEST_FIRST,
                             onClick = { onSortOrderChange(SortOrder.OLDEST_FIRST) },
@@ -230,7 +330,7 @@ fun SettingsScreen(
             if (folders.isEmpty()) {
                 item {
                     Text(
-                        text = "No photo folders found on device.",
+                        text = "No matching media folders found on device.",
                         color = TextSecondary,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(horizontal = 20.dp),
@@ -280,7 +380,7 @@ fun SettingsScreen(
                 Spacer(Modifier.height(4.dp))
                 SettingsCard(title = "Progress & History") {
                     Text(
-                        text = "Lifetime moved to Trash: ${settings.totalTrashedCount} photos (${formatFileSize(settings.totalFreedBytes)})",
+                        text = "Lifetime moved to Trash: ${settings.totalTrashedCount} items (${formatFileSize(settings.totalFreedBytes)})",
                         color = TextSecondary,
                         fontSize = 13.sp,
                     )
@@ -311,7 +411,7 @@ fun SettingsScreen(
             title = { Text("Reset reviewed history?", color = TextPrimary) },
             text = {
                 Text(
-                    text = "Previously kept photos will appear in your swipe queue again. Photos already moved to Android Trash are not affected.",
+                    text = "Previously kept photos and videos will appear in your swipe queue again. Items already moved to Android Trash are not affected.",
                     color = TextSecondary,
                 )
             },
@@ -330,6 +430,48 @@ fun SettingsScreen(
                     Text("Cancel", color = TextPrimary)
                 }
             },
+        )
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = subtitle,
+                color = TextSecondary,
+                fontSize = 12.sp,
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = AmoledBlack,
+                checkedTrackColor = KeepGreen,
+                uncheckedThumbColor = TextSecondary,
+                uncheckedTrackColor = SurfaceDark,
+                uncheckedBorderColor = SurfaceBorder,
+            ),
         )
     }
 }
@@ -359,7 +501,7 @@ private fun SettingsCard(
 }
 
 @Composable
-private fun SortOrderChip(
+private fun OptionChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,

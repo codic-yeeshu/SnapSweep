@@ -9,6 +9,7 @@ import com.snapsweep.app.data.SettingsStore
 import com.snapsweep.app.domain.AppSettings
 import com.snapsweep.app.domain.DecisionStatus
 import com.snapsweep.app.domain.FolderInfo
+import com.snapsweep.app.domain.MediaFilter
 import com.snapsweep.app.domain.PhotoDecision
 import com.snapsweep.app.domain.PhotoItem
 import com.snapsweep.app.domain.SortOrder
@@ -289,13 +290,37 @@ class SnapSweepViewModel(
     fun openSettings() {
         _uiState.update { it.copy(isSettingsOpen = true) }
         viewModelScope.launch {
-            val folders = photoSource.queryFolders()
+            val folders = photoSource.queryFolders(settingsStore.settings.value.mediaFilter)
             _uiState.update { it.copy(folders = folders) }
         }
     }
 
     fun closeSettings() {
         _uiState.update { it.copy(isSettingsOpen = false) }
+    }
+
+    fun setMediaFilter(filter: MediaFilter) {
+        if (settingsStore.settings.value.mediaFilter == filter) return
+        settingsStore.setMediaFilter(filter)
+        viewModelScope.launch {
+            rebuildStateFromStorage()
+        }
+    }
+
+    fun setAutoplayVideos(enabled: Boolean) {
+        settingsStore.setAutoplayVideos(enabled)
+    }
+
+    fun setStartVideosMuted(muted: Boolean) {
+        settingsStore.setStartVideosMuted(muted)
+    }
+
+    fun setLoopVideos(enabled: Boolean) {
+        settingsStore.setLoopVideos(enabled)
+    }
+
+    fun setDefaultPlaybackSpeed(speed: Float) {
+        settingsStore.setDefaultPlaybackSpeed(speed)
     }
 
     fun setBatchSize(size: Int) {
@@ -373,10 +398,11 @@ class SnapSweepViewModel(
 
     private suspend fun rebuildStateFromStorage() {
         val settings = settingsStore.settings.value
-        val folders = photoSource.queryFolders()
+        val folders = photoSource.queryFolders(settings.mediaFilter)
         val matchingPhotos = photoSource.queryPhotos(
             sortOrder = settings.sortOrder,
             excludedBucketIds = settings.excludedBucketIds,
+            mediaFilter = settings.mediaFilter,
         )
         matchingPhotos.forEach { photoCache[it.id] = it }
 
@@ -455,6 +481,7 @@ class SnapSweepViewModel(
         val matchingPhotos = photoSource.queryPhotos(
             sortOrder = settings.sortOrder,
             excludedBucketIds = settings.excludedBucketIds,
+            mediaFilter = settings.mediaFilter,
         )
         val allDecisions = decisionStore.getAllDecisions()
         val decidedIds = allDecisions.map { it.mediaId }.toSet()

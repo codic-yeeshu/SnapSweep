@@ -2,6 +2,7 @@ package com.snapsweep.app
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -39,12 +40,16 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import coil.Coil
+import coil.ImageLoader
 import com.snapsweep.app.data.MediaStorePhotoSource
 import com.snapsweep.app.data.SharedPrefsSettingsStore
 import com.snapsweep.app.data.SqlitePhotoDecisionStore
+import com.snapsweep.app.domain.MediaFilter
 import com.snapsweep.app.ui.common.AllCaughtUpScreen
 import com.snapsweep.app.ui.common.LoadingScreen
 import com.snapsweep.app.ui.common.PermissionRequestScreen
+import com.snapsweep.app.ui.common.VideoThumbnailFetcher
 import com.snapsweep.app.ui.review.BatchReviewScreen
 import com.snapsweep.app.ui.settings.SettingsScreen
 import com.snapsweep.app.ui.swipe.SwipeScreen
@@ -61,6 +66,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        configureImageLoaderIfNeeded(applicationContext)
 
         photoSource = MediaStorePhotoSource(applicationContext)
         decisionStore = SqlitePhotoDecisionStore(applicationContext)
@@ -87,12 +94,43 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    companion object {
+        @Volatile
+        private var imageLoaderConfigured = false
+
+        private fun configureImageLoaderIfNeeded(appContext: Context) {
+            if (imageLoaderConfigured) return
+            synchronized(this) {
+                if (imageLoaderConfigured) return
+                val loader = ImageLoader.Builder(appContext)
+                    .components {
+                        add(VideoThumbnailFetcher.Factory())
+                    }
+                    .build()
+                Coil.setImageLoader(loader)
+                imageLoaderConfigured = true
+            }
+        }
+    }
 }
 
-private enum class PhotoAccessLevel {
-    NONE,
-    LIMITED,
-    FULL,
+private data class MediaAccessState(
+    val hasImagesFull: Boolean,
+    val hasVideosFull: Boolean,
+    val hasLimitedVisual: Boolean,
+) {
+    val hasAnyAccess: Boolean
+        get() = hasImagesFull || hasVideosFull || hasLimitedVisual
+
+    val isLimitedOnly: Boolean
+        get() = hasLimitedVisual && !hasImagesFull && !hasVideosFull
+
+    fun needsVideoPermission(filter: MediaFilter): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            filter != MediaFilter.PHOTOS_ONLY &&
+            !hasVideosFull &&
+            !hasLimitedVisual
 }
 
 @Composable
@@ -106,17 +144,21 @@ private fun SnapSweepRoot(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var accessLevel by remember { mutableStateOf(checkPhotoAccess(context)) }
+    var accessState by remember { mutableStateOf(checkMediaAccess(context)) }
     var hasRequestedPermissionOnce by remember { mutableStateOf(false) }
+    var hasRequestedVideoPermissionOnce by remember { mutableStateOf(false) }
+    var isAppResumed by remember { mutableStateOf(true) }
 
     val requiredPermissions = remember {
         when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
                 Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO,
                 Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
             )
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
                 Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO,
             )
             else -> arrayOf(
                 Manifest.permission.READ_EXTERNAL_STORAGE,
@@ -124,14 +166,41 @@ private fun SnapSweepRoot(
         }
     }
 
+    val openAppSettings: () -> Unit = {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.packageName, null),
+        )
+        context.startActivity(intent)
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
     ) {
         hasRequestedPermissionOnce = true
-        val newLevel = checkPhotoAccess(context)
-        accessLevel = newLevel
-        if (newLevel != PhotoAccessLevel.NONE) {
+        val newState = checkMediaAccess(context)
+        accessState = newState
+        if (newState.hasAnyAccess) {
             viewModel.loadPhotos()
+        }
+    }
+
+    val requestVideoPermission: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val videoPermanentlyDenied = hasRequestedVideoPermissionOnce &&
+                activity != null &&
+                !ActivityCompat.shouldShowRequestPermissionRationale(
+                    activity,
+                    Manifest.permission.READ_MEDIA_VIDEO,
+                )
+            if (videoPermanentlyDenied) {
+                openAppSettings()
+            } else {
+                hasRequestedVideoPermissionOnce = true
+                permissionLauncher.launch(requiredPermissions)
+            }
+        } else {
+            permissionLauncher.launch(requiredPermissions)
         }
     }
 
@@ -141,17 +210,24 @@ private fun SnapSweepRoot(
         viewModel.onTrashRequestResult(confirmed = result.resultCode == Activity.RESULT_OK)
     }
 
-    // Re-check permissions when returning from system Settings.
+    // Track foreground state for pausing videos and re-checking permissions on return from Settings.
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                val updated = checkPhotoAccess(context)
-                if (updated != accessLevel) {
-                    accessLevel = updated
-                    if (updated != PhotoAccessLevel.NONE) {
-                        viewModel.loadPhotos()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    isAppResumed = true
+                    val updated = checkMediaAccess(context)
+                    if (updated != accessState) {
+                        accessState = updated
+                        if (updated.hasAnyAccess) {
+                            viewModel.loadPhotos()
+                        }
                     }
                 }
+                Lifecycle.Event.ON_PAUSE -> {
+                    isAppResumed = false
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -159,8 +235,8 @@ private fun SnapSweepRoot(
     }
 
     // Initial load if permission is already granted.
-    LaunchedEffect(accessLevel) {
-        if (accessLevel != PhotoAccessLevel.NONE && uiState.stage is SnapSweepStage.Loading) {
+    LaunchedEffect(accessState.hasAnyAccess) {
+        if (accessState.hasAnyAccess && uiState.stage is SnapSweepStage.Loading) {
             viewModel.loadPhotos()
         }
     }
@@ -188,6 +264,8 @@ private fun SnapSweepRoot(
         viewModel.closeSettings()
     }
 
+    val needsVideoPermission = accessState.needsVideoPermission(uiState.settings.mediaFilter)
+
     Scaffold(
         containerColor = AmoledBlack,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
@@ -198,7 +276,7 @@ private fun SnapSweepRoot(
                 .padding(bottom = innerPadding.calculateBottomPadding()),
         ) {
             when {
-                accessLevel == PhotoAccessLevel.NONE -> {
+                !accessState.hasAnyAccess -> {
                     val primaryPerm = requiredPermissions.first()
                     val permanentlyDenied = hasRequestedPermissionOnce &&
                         activity != null &&
@@ -207,13 +285,7 @@ private fun SnapSweepRoot(
                     PermissionRequestScreen(
                         permanentlyDenied = permanentlyDenied,
                         onRequestPermission = { permissionLauncher.launch(requiredPermissions) },
-                        onOpenAppSettings = {
-                            val intent = Intent(
-                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                Uri.fromParts("package", context.packageName, null),
-                            )
-                            context.startActivity(intent)
-                        },
+                        onOpenAppSettings = openAppSettings,
                     )
                 }
 
@@ -221,6 +293,13 @@ private fun SnapSweepRoot(
                     SettingsScreen(
                         settings = uiState.settings,
                         folders = uiState.folders,
+                        needsVideoPermission = needsVideoPermission,
+                        onRequestVideoPermission = requestVideoPermission,
+                        onMediaFilterChange = viewModel::setMediaFilter,
+                        onAutoplayVideosChange = viewModel::setAutoplayVideos,
+                        onStartVideosMutedChange = viewModel::setStartVideosMuted,
+                        onLoopVideosChange = viewModel::setLoopVideos,
+                        onDefaultPlaybackSpeedChange = viewModel::setDefaultPlaybackSpeed,
                         onBatchSizeChange = viewModel::setBatchSize,
                         onSortOrderChange = viewModel::setSortOrder,
                         onToggleFolder = viewModel::toggleFolderIncluded,
@@ -237,8 +316,12 @@ private fun SnapSweepRoot(
 
                         is SnapSweepStage.Swiping -> SwipeScreen(
                             stage = stage,
-                            isLimitedPhotoAccess = accessLevel == PhotoAccessLevel.LIMITED,
+                            settings = uiState.settings,
+                            isPlaybackActive = isAppResumed && !uiState.isSettingsOpen,
+                            isLimitedPhotoAccess = accessState.isLimitedOnly,
+                            needsVideoPermission = needsVideoPermission,
                             onRequestFullPhotoAccess = { permissionLauncher.launch(requiredPermissions) },
+                            onRequestVideoPermission = requestVideoPermission,
                             onSwipedKeep = viewModel::swipeKeep,
                             onSwipedTrash = viewModel::swipeTrash,
                             onUndo = viewModel::undoLastSwipe,
@@ -247,6 +330,8 @@ private fun SnapSweepRoot(
 
                         is SnapSweepStage.BatchReview -> BatchReviewScreen(
                             stage = stage,
+                            settings = uiState.settings,
+                            isAppResumed = isAppResumed,
                             onToggleRescue = viewModel::toggleRescuePhoto,
                             onUndoLastSwipe = viewModel::undoLastSwipe,
                             onCommitBatch = viewModel::commitBatchReview,
@@ -256,6 +341,8 @@ private fun SnapSweepRoot(
                         is SnapSweepStage.AllCaughtUp -> AllCaughtUpScreen(
                             stage = stage,
                             settings = uiState.settings,
+                            needsVideoPermission = needsVideoPermission,
+                            onRequestVideoPermission = requestVideoPermission,
                             onOpenSettings = viewModel::openSettings,
                         )
                     }
@@ -265,36 +352,52 @@ private fun SnapSweepRoot(
     }
 }
 
-private fun checkPhotoAccess(context: android.content.Context): PhotoAccessLevel {
+private fun checkMediaAccess(context: Context): MediaAccessState {
     return when {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
-            val hasFull = ContextCompat.checkSelfPermission(
+            val hasImages = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.READ_MEDIA_IMAGES,
+            ) == PackageManager.PERMISSION_GRANTED
+            val hasVideos = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_MEDIA_VIDEO,
             ) == PackageManager.PERMISSION_GRANTED
             val hasSelected = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
             ) == PackageManager.PERMISSION_GRANTED
-            when {
-                hasFull -> PhotoAccessLevel.FULL
-                hasSelected -> PhotoAccessLevel.LIMITED
-                else -> PhotoAccessLevel.NONE
-            }
+            MediaAccessState(
+                hasImagesFull = hasImages,
+                hasVideosFull = hasVideos,
+                hasLimitedVisual = hasSelected,
+            )
         }
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
-            val granted = ContextCompat.checkSelfPermission(
+            val hasImages = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.READ_MEDIA_IMAGES,
             ) == PackageManager.PERMISSION_GRANTED
-            if (granted) PhotoAccessLevel.FULL else PhotoAccessLevel.NONE
+            val hasVideos = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_MEDIA_VIDEO,
+            ) == PackageManager.PERMISSION_GRANTED
+            MediaAccessState(
+                hasImagesFull = hasImages,
+                hasVideosFull = hasVideos,
+                hasLimitedVisual = false,
+            )
         }
         else -> {
             val granted = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.READ_EXTERNAL_STORAGE,
             ) == PackageManager.PERMISSION_GRANTED
-            if (granted) PhotoAccessLevel.FULL else PhotoAccessLevel.NONE
+            MediaAccessState(
+                hasImagesFull = granted,
+                hasVideosFull = granted,
+                hasLimitedVisual = false,
+            )
         }
     }
 }

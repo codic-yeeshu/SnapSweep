@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.imageLoader
 import coil.request.ImageRequest
+import com.snapsweep.app.domain.AppSettings
 import com.snapsweep.app.ui.theme.AmoledBlack
 import com.snapsweep.app.ui.theme.SurfaceBorder
 import com.snapsweep.app.ui.theme.SurfaceElevated
@@ -58,8 +59,12 @@ import java.text.NumberFormat
 @Composable
 fun SwipeScreen(
     stage: SnapSweepStage.Swiping,
+    settings: AppSettings,
+    isPlaybackActive: Boolean,
     isLimitedPhotoAccess: Boolean,
+    needsVideoPermission: Boolean,
     onRequestFullPhotoAccess: () -> Unit,
+    onRequestVideoPermission: () -> Unit,
     onSwipedKeep: () -> Unit,
     onSwipedTrash: () -> Unit,
     onUndo: () -> Unit,
@@ -159,7 +164,7 @@ fun SwipeScreen(
             trackColor = SurfaceBorder,
         )
 
-        // Optional limited-access banner on Android 14+
+        // Optional limited-access or missing-video-permission banner on Android 13+
         if (isLimitedPhotoAccess) {
             Row(
                 modifier = Modifier
@@ -173,7 +178,7 @@ fun SwipeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "Only selected photos are visible. Tap to allow all photos.",
+                    text = "Only selected media is visible. Tap to allow all photos & videos.",
                     color = TextSecondary,
                     fontSize = 12.sp,
                     modifier = Modifier.weight(1f),
@@ -181,6 +186,32 @@ fun SwipeScreen(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = "Allow all",
+                    color = TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        } else if (needsVideoPermission) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(SurfaceElevated)
+                    .clickable(onClick = onRequestVideoPermission)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Video access is off. Allow video permission to include videos.",
+                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Allow",
                     color = TextPrimary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -204,6 +235,8 @@ fun SwipeScreen(
                     SwipePhotoCard(
                         photo = nextPhoto,
                         isInteractive = false,
+                        settings = settings,
+                        isPlaybackActive = false,
                         onSwipedKeep = {},
                         onSwipedTrash = {},
                         modifier = Modifier
@@ -223,6 +256,8 @@ fun SwipeScreen(
                     SwipePhotoCard(
                         photo = currentPhoto,
                         isInteractive = true,
+                        settings = settings,
+                        isPlaybackActive = isPlaybackActive,
                         onSwipedKeep = onSwipedKeep,
                         onSwipedTrash = onSwipedTrash,
                         onDragProgressChanged = { topDragProgress = it },

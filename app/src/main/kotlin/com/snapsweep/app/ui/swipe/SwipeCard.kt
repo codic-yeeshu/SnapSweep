@@ -6,6 +6,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
@@ -57,9 +58,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.snapsweep.app.domain.AppSettings
 import com.snapsweep.app.domain.PhotoItem
+import com.snapsweep.app.domain.formatDuration
 import com.snapsweep.app.domain.formatFileSize
 import com.snapsweep.app.domain.formatPhotoDate
+import com.snapsweep.app.ui.common.AppIcons
+import com.snapsweep.app.ui.common.SKIP_STEP_MS
+import com.snapsweep.app.ui.common.VideoControlsBar
+import com.snapsweep.app.ui.common.VideoPlayerViewport
+import com.snapsweep.app.ui.common.rememberVideoPlayerController
 import com.snapsweep.app.ui.common.sharePhoto
 import com.snapsweep.app.ui.theme.KeepGreen
 import com.snapsweep.app.ui.theme.SurfaceBorder
@@ -68,6 +76,7 @@ import com.snapsweep.app.ui.theme.TextPrimary
 import com.snapsweep.app.ui.theme.TextSecondary
 import com.snapsweep.app.ui.theme.TrashRed
 import kotlinx.coroutines.launch
+import java.util.Locale
 import kotlin.math.abs
 
 @Composable
@@ -76,6 +85,8 @@ fun SwipePhotoCard(
     isInteractive: Boolean,
     onSwipedKeep: () -> Unit,
     onSwipedTrash: () -> Unit,
+    settings: AppSettings = AppSettings(),
+    isPlaybackActive: Boolean = true,
     onDragProgressChanged: (Float) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -89,6 +100,19 @@ fun SwipePhotoCard(
     var zoomScale by remember(photo.id) { mutableFloatStateOf(1f) }
     var zoomPan by remember(photo.id) { mutableStateOf(Offset.Zero) }
     var isDismissing by remember(photo.id) { mutableStateOf(false) }
+
+    val videoController = if (photo.isVideo && isInteractive) {
+        rememberVideoPlayerController(
+            video = photo,
+            autoplay = settings.autoplayVideos,
+            startMuted = settings.startVideosMuted,
+            loop = settings.loopVideos,
+            defaultSpeed = settings.defaultPlaybackSpeed,
+            isActive = isPlaybackActive && !isDismissing,
+        )
+    } else {
+        null
+    }
 
     val widthPx = cardSize.width.toFloat().coerceAtLeast(1f)
     val swipeThreshold = widthPx * 0.28f
@@ -111,13 +135,26 @@ fun SwipePhotoCard(
 
     val gestureModifier = if (isInteractive) {
         Modifier
-            .pointerInput(photo.id) {
+            .pointerInput(photo.id, videoController) {
                 detectTapGestures(
-                    onDoubleTap = {
+                    onTap = {
+                        if (isDismissing) return@detectTapGestures
+                        if (videoController != null && zoomScale <= 1.05f) {
+                            videoController.togglePlayPause()
+                        }
+                    },
+                    onDoubleTap = { tapOffset ->
                         if (isDismissing) return@detectTapGestures
                         if (zoomScale > 1.05f) {
                             zoomScale = 1f
                             zoomPan = Offset.Zero
+                        } else if (videoController != null) {
+                            val w = cardSize.width.toFloat().coerceAtLeast(1f)
+                            when {
+                                tapOffset.x < w * 0.35f -> videoController.skipBy(-SKIP_STEP_MS)
+                                tapOffset.x > w * 0.65f -> videoController.skipBy(SKIP_STEP_MS)
+                                else -> videoController.togglePlayPause()
+                            }
                         } else {
                             zoomScale = 2.5f
                             zoomPan = Offset.Zero
@@ -253,24 +290,61 @@ fun SwipePhotoCard(
             .border(width = 1.5.dp, color = borderColor, shape = cardShape)
             .then(gestureModifier),
     ) {
-        AsyncImage(
-            model = remember(photo.contentUriString) {
-                ImageRequest.Builder(context)
-                    .data(photo.contentUriString)
-                    .crossfade(false)
-                    .build()
-            },
-            contentDescription = photo.displayName,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = zoomScale
-                    scaleY = zoomScale
-                    translationX = zoomPan.x
-                    translationY = zoomPan.y
+        if (videoController != null) {
+            VideoPlayerViewport(
+                video = photo,
+                controller = videoController,
+                zoomScale = zoomScale,
+                zoomPan = zoomPan,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            AsyncImage(
+                model = remember(photo.contentUriString) {
+                    ImageRequest.Builder(context)
+                        .data(photo.contentUriString)
+                        .crossfade(false)
+                        .build()
                 },
-        )
+                contentDescription = photo.displayName,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = zoomScale
+                        scaleY = zoomScale
+                        translationX = zoomPan.x
+                        translationY = zoomPan.y
+                    },
+            )
+        }
+
+        // Subtle video badge on top-left when not swiping (helps distinguish videos on peek cards too)
+        if (photo.isVideo && abs(dragProgress) <= 0.15f) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(14.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(
+                    imageVector = AppIcons.Videocam,
+                    contentDescription = "Video",
+                    tint = TextPrimary,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = formatDuration(photo.durationMillis),
+                    color = TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
 
         // Subtle swipe tint overlay
         if (abs(dragProgress) > 0.08f) {
@@ -308,7 +382,7 @@ fun SwipePhotoCard(
             )
         }
 
-        // Zoom indicator pill
+        // Zoom indicator pill (tap or double-tap to reset)
         if (zoomScale > 1.05f) {
             Box(
                 modifier = Modifier
@@ -316,10 +390,14 @@ fun SwipePhotoCard(
                     .padding(top = 16.dp)
                     .clip(RoundedCornerShape(50))
                     .background(Color.Black.copy(alpha = 0.72f))
+                    .clickable {
+                        zoomScale = 1f
+                        zoomPan = Offset.Zero
+                    }
                     .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
                 Text(
-                    text = String.format("%.1fx • Double-tap to reset", zoomScale),
+                    text = String.format(Locale.US, "%.1fx • Tap to reset", zoomScale),
                     color = TextPrimary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
@@ -327,8 +405,8 @@ fun SwipePhotoCard(
             }
         }
 
-        // Subtle bottom metadata bar with quick Share button
-        Row(
+        // Bottom stack: video player controls (for active videos) + metadata bar with quick Share button
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
@@ -337,62 +415,85 @@ fun SwipePhotoCard(
                         colors = listOf(
                             Color.Transparent,
                             Color.Black.copy(alpha = 0.78f),
-                            Color.Black.copy(alpha = 0.92f),
+                            Color.Black.copy(alpha = 0.94f),
                         ),
                     ),
-                )
-                .padding(horizontal = 18.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ),
         ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = formatPhotoDate(photo.dateTakenMillis),
-                    color = TextPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = photo.bucketName,
-                        color = TextSecondary,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Text(text = "•", color = TextSecondary, fontSize = 13.sp)
-                    Text(
-                        text = formatFileSize(photo.sizeBytes),
-                        color = TextSecondary,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                    )
-                }
+            if (videoController != null) {
+                VideoControlsBar(controller = videoController)
             }
 
-            if (isInteractive) {
-                IconButton(
-                    onClick = { sharePhoto(context, photo) },
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.14f)),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = 18.dp,
+                        end = 18.dp,
+                        top = if (videoController != null) 4.dp else 14.dp,
+                        bottom = 14.dp,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Share,
-                        contentDescription = "Share photo",
-                        tint = TextPrimary,
-                        modifier = Modifier.size(20.dp),
+                    Text(
+                        text = formatPhotoDate(photo.dateTakenMillis),
+                        color = TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = photo.bucketName,
+                            color = TextSecondary,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (photo.isVideo && photo.durationMillis > 0L) {
+                            Text(text = "•", color = TextSecondary, fontSize = 13.sp)
+                            Text(
+                                text = formatDuration(photo.durationMillis),
+                                color = TextSecondary,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                            )
+                        }
+                        Text(text = "•", color = TextSecondary, fontSize = 13.sp)
+                        Text(
+                            text = formatFileSize(photo.sizeBytes),
+                            color = TextSecondary,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                if (isInteractive) {
+                    IconButton(
+                        onClick = { sharePhoto(context, photo) },
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.14f)),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = if (photo.isVideo) "Share video" else "Share photo",
+                            tint = TextPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
         }
@@ -424,7 +525,7 @@ private fun SwipeStampBadge(
     }
 }
 
-private fun clampPan(pan: Offset, scale: Float, containerSize: IntSize): Offset {
+internal fun clampPan(pan: Offset, scale: Float, containerSize: IntSize): Offset {
     if (scale <= 1f || containerSize == IntSize.Zero) return Offset.Zero
     val maxX = ((containerSize.width * scale) - containerSize.width) / 2f
     val maxY = ((containerSize.height * scale) - containerSize.height) / 2f

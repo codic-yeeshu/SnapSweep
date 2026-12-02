@@ -6,9 +6,13 @@ import com.snapsweep.app.data.SettingsStore
 import com.snapsweep.app.domain.AppSettings
 import com.snapsweep.app.domain.DecisionStatus
 import com.snapsweep.app.domain.FolderInfo
+import com.snapsweep.app.domain.MediaFilter
+import com.snapsweep.app.domain.MediaType
 import com.snapsweep.app.domain.PhotoDecision
 import com.snapsweep.app.domain.PhotoItem
 import com.snapsweep.app.domain.SortOrder
+import com.snapsweep.app.domain.formatDuration
+import com.snapsweep.app.domain.formatPlaybackSpeed
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -289,6 +293,144 @@ class SnapSweepViewModelTest {
         assertEquals(2, swiping.batchQueue.size)
     }
 
+    @Test
+    fun mediaFilter_filtersQueueAndFolderCounts() = runTest(testDispatcher) {
+        val items = mutableListOf(
+            makePhoto(id = 1L, dateMillis = 1000L, bucketId = "cam", bucketName = "Camera"),
+            makeVideo(id = 2L, dateMillis = 2000L, bucketId = "cam", bucketName = "Camera", durationMillis = 12_000L),
+            makeVideo(id = 3L, dateMillis = 3000L, bucketId = "rec", bucketName = "Screen Recordings", durationMillis = 45_000L),
+        )
+        val source = FakePhotoSource(items)
+        val decisionStore = FakePhotoDecisionStore()
+        val settingsStore = FakeSettingsStore(AppSettings(batchSize = 10, mediaFilter = MediaFilter.BOTH))
+
+        val vm = createViewModel(source, decisionStore, settingsStore)
+        vm.loadPhotos()
+        advanceUntilIdle()
+
+        // Both: all 3 items, 2 folders (Camera: 2, Screen Recordings: 1)
+        assertEquals(listOf(3L, 2L, 1L), (vm.uiState.value.stage as SnapSweepStage.Swiping).batchQueue.map { it.id })
+        assertEquals(2, vm.uiState.value.folders.size)
+
+        // Videos only: IDs 3 and 2
+        vm.setMediaFilter(MediaFilter.VIDEOS_ONLY)
+        advanceUntilIdle()
+        val videosQueue = (vm.uiState.value.stage as SnapSweepStage.Swiping).batchQueue
+        assertEquals(listOf(3L, 2L), videosQueue.map { it.id })
+        assertTrue(videosQueue.all { it.isVideo })
+
+        // Photos only: ID 1, only Camera folder visible
+        vm.setMediaFilter(MediaFilter.PHOTOS_ONLY)
+        advanceUntilIdle()
+        val photosQueue = (vm.uiState.value.stage as SnapSweepStage.Swiping).batchQueue
+        assertEquals(listOf(1L), photosQueue.map { it.id })
+        assertEquals(listOf("cam"), vm.uiState.value.folders.map { it.bucketId })
+    }
+
+    @Test
+    fun mixedPhotoAndVideoBatch_rescuesVideoAndCommitsBothInSingleTrashRequest() = runTest(testDispatcher) {
+        val items = mutableListOf(
+            makePhoto(id = 1L, dateMillis = 1000L, sizeBytes = 2_000_000L),
+            makeVideo(id = 2L, dateMillis = 2000L, sizeBytes = 15_000_000L, durationMillis = 20_000L),
+            makeVideo(id = 3L, dateMillis = 3000L, sizeBytes = 8_000_000L, durationMillis = 10_000L),
+        )
+        val source = FakePhotoSource(items)
+        val decisionStore = FakePhotoDecisionStore()
+        val settingsStore = FakeSettingsStore(AppSettings(batchSize = 3, mediaFilter = MediaFilter.BOTH))
+
+        val vm = createViewModel(source, decisionStore, settingsStore)
+        val emittedRequests = mutableListOf<PendingTrashRequest>()
+        val collectJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.trashRequests.collect { emittedRequests.add(it) }
+        }
+
+        vm.loadPhotos()
+        advanceUntilIdle()
+
+        // Trash video 3, trash video 2, trash photo 1
+        vm.swipeTrash()
+        vm.swipeTrash()
+        vm.swipeTrash()
+        advanceUntilIdle()
+
+        // Rescue video 2 -> commit should emit 1 request containing video 3 + photo 1
+        vm.toggleRescuePhoto(2L)
+        vm.commitBatchReview()
+        advanceUntilIdle()
+
+        assertEquals(1, emittedRequests.size)
+        val trashed = emittedRequests.first().photosToTrash
+        assertEquals(listOf(3L, 1L), trashed.map { it.id })
+        assertTrue(trashed[0].isVideo)
+        assertFalse(trashed[1].isVideo)
+
+        source.photos.removeAll { it.id == 3L || it.id == 1L }
+        vm.onTrashRequestResult(confirmed = true)
+        advanceUntilIdle()
+
+        assertEquals(2, settingsStore.settings.value.totalTrashedCount)
+        assertEquals(10_000_000L, settingsStore.settings.value.totalFreedBytes)
+        assertTrue(vm.uiState.value.stage is SnapSweepStage.AllCaughtUp)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun keptVideosFromVideosOnly_doNotReappearWhenSwitchingBackToBoth() = runTest(testDispatcher) {
+        val items = mutableListOf(
+            makePhoto(id = 1L, dateMillis = 1000L),
+            makeVideo(id = 2L, dateMillis = 2000L),
+            makeVideo(id = 3L, dateMillis = 3000L),
+        )
+        val source = FakePhotoSource(items)
+        val decisionStore = FakePhotoDecisionStore()
+        val settingsStore = FakeSettingsStore(AppSettings(batchSize = 10, mediaFilter = MediaFilter.VIDEOS_ONLY))
+
+        val vm = createViewModel(source, decisionStore, settingsStore)
+        vm.loadPhotos()
+        advanceUntilIdle()
+
+        // Keep video #3, then switch back to Both
+        vm.swipeKeep()
+        advanceUntilIdle()
+        vm.setMediaFilter(MediaFilter.BOTH)
+        advanceUntilIdle()
+
+        val queue = (vm.uiState.value.stage as SnapSweepStage.Swiping).batchQueue.map { it.id }
+        assertEquals(listOf(2L, 1L), queue)
+    }
+
+    @Test
+    fun videoPlaybackSettings_updateSettingsState() = runTest(testDispatcher) {
+        val source = FakePhotoSource(mutableListOf())
+        val decisionStore = FakePhotoDecisionStore()
+        val settingsStore = FakeSettingsStore(AppSettings())
+
+        val vm = createViewModel(source, decisionStore, settingsStore)
+        vm.setAutoplayVideos(false)
+        vm.setStartVideosMuted(false)
+        vm.setLoopVideos(false)
+        vm.setDefaultPlaybackSpeed(1.5f)
+        advanceUntilIdle()
+
+        val s = vm.uiState.value.settings
+        assertFalse(s.autoplayVideos)
+        assertFalse(s.startVideosMuted)
+        assertFalse(s.loopVideos)
+        assertEquals(1.5f, s.defaultPlaybackSpeed, 0.001f)
+    }
+
+    @Test
+    fun formatDurationAndPlaybackSpeed_handlesEdgeCases() {
+        assertEquals("0:00", formatDuration(0L))
+        assertEquals("0:08", formatDuration(8_500L))
+        assertEquals("1:05", formatDuration(65_000L))
+        assertEquals("1:01:01", formatDuration(3_661_000L))
+        assertEquals("1x", formatPlaybackSpeed(1.0f))
+        assertEquals("1.5x", formatPlaybackSpeed(1.5f))
+        assertEquals("2x", formatPlaybackSpeed(2.0f))
+    }
+
     private fun createViewModel(
         source: FakePhotoSource,
         decisionStore: FakePhotoDecisionStore,
@@ -317,6 +459,26 @@ class SnapSweepViewModelTest {
         sizeBytes = sizeBytes,
         bucketId = bucketId,
         bucketName = bucketName,
+        mediaType = MediaType.PHOTO,
+    )
+
+    private fun makeVideo(
+        id: Long,
+        dateMillis: Long,
+        sizeBytes: Long = 10_000_000L,
+        bucketId: String = "cam",
+        bucketName: String = "Camera",
+        durationMillis: Long = 15_000L,
+    ) = PhotoItem(
+        id = id,
+        contentUriString = "content://media/external/video/media/$id",
+        displayName = "VID_$id.mp4",
+        dateTakenMillis = dateMillis,
+        sizeBytes = sizeBytes,
+        bucketId = bucketId,
+        bucketName = bucketName,
+        mediaType = MediaType.VIDEO,
+        durationMillis = durationMillis,
     )
 
     private class FakePhotoSource(
@@ -325,8 +487,11 @@ class SnapSweepViewModelTest {
         override suspend fun queryPhotos(
             sortOrder: SortOrder,
             excludedBucketIds: Set<String>,
+            mediaFilter: MediaFilter,
         ): List<PhotoItem> {
-            val filtered = photos.filterNot { it.bucketId in excludedBucketIds }
+            val filtered = photos
+                .filterNot { it.bucketId in excludedBucketIds }
+                .filter { matchesFilter(it, mediaFilter) }
             return when (sortOrder) {
                 SortOrder.NEWEST_FIRST -> filtered.sortedWith(
                     compareByDescending<PhotoItem> { it.dateTakenMillis }.thenByDescending { it.id },
@@ -342,10 +507,18 @@ class SnapSweepViewModelTest {
             return photos.filter { it.id in idSet }.associateBy { it.id }
         }
 
-        override suspend fun queryFolders(): List<FolderInfo> {
-            return photos.groupBy { it.bucketId to it.bucketName }
+        override suspend fun queryFolders(mediaFilter: MediaFilter): List<FolderInfo> {
+            return photos
+                .filter { matchesFilter(it, mediaFilter) }
+                .groupBy { it.bucketId to it.bucketName }
                 .map { (key, list) -> FolderInfo(key.first, key.second, list.size) }
                 .sortedByDescending { it.photoCount }
+        }
+
+        private fun matchesFilter(item: PhotoItem, filter: MediaFilter): Boolean = when (filter) {
+            MediaFilter.BOTH -> true
+            MediaFilter.PHOTOS_ONLY -> item.mediaType == MediaType.PHOTO
+            MediaFilter.VIDEOS_ONLY -> item.mediaType == MediaType.VIDEO
         }
     }
 
@@ -420,6 +593,26 @@ class SnapSweepViewModelTest {
                 totalTrashedCount = _settings.value.totalTrashedCount + count,
                 totalFreedBytes = _settings.value.totalFreedBytes + freedBytes,
             )
+        }
+
+        override fun setMediaFilter(filter: MediaFilter) {
+            _settings.value = _settings.value.copy(mediaFilter = filter)
+        }
+
+        override fun setAutoplayVideos(enabled: Boolean) {
+            _settings.value = _settings.value.copy(autoplayVideos = enabled)
+        }
+
+        override fun setStartVideosMuted(muted: Boolean) {
+            _settings.value = _settings.value.copy(startVideosMuted = muted)
+        }
+
+        override fun setLoopVideos(enabled: Boolean) {
+            _settings.value = _settings.value.copy(loopVideos = enabled)
+        }
+
+        override fun setDefaultPlaybackSpeed(speed: Float) {
+            _settings.value = _settings.value.copy(defaultPlaybackSpeed = speed)
         }
     }
 }

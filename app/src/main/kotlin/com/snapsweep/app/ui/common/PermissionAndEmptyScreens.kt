@@ -51,7 +51,7 @@ fun LoadingScreen(modifier: Modifier = Modifier) {
         ) {
             CircularProgressIndicator(color = AccentWhite)
             Text(
-                text = "Loading your photos…",
+                text = "Loading your media…",
                 color = TextSecondary,
                 fontSize = 14.sp,
             )
@@ -91,7 +91,7 @@ fun PermissionRequestScreen(
         )
         Spacer(Modifier.height(10.dp))
         Text(
-            text = "Allow access to your photos so you can swipe through them in batches and move unwanted ones to Android Trash.",
+            text = "Allow access to your photos and videos so you can swipe through them in batches and move unwanted ones to Android Trash.",
             color = TextSecondary,
             fontSize = 15.sp,
             textAlign = TextAlign.Center,
@@ -110,7 +110,7 @@ fun PermissionRequestScreen(
             ),
         ) {
             Text(
-                text = if (permanentlyDenied) "Open App Settings" else "Grant Photo Access",
+                text = if (permanentlyDenied) "Open App Settings" else "Grant Media Access",
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
             )
@@ -122,6 +122,8 @@ fun PermissionRequestScreen(
 fun AllCaughtUpScreen(
     stage: SnapSweepStage.AllCaughtUp,
     settings: AppSettings,
+    needsVideoPermission: Boolean,
+    onRequestVideoPermission: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -171,7 +173,29 @@ fun AllCaughtUpScreen(
                 textAlign = TextAlign.Center,
             )
         }
-        Spacer(Modifier.height(28.dp))
+        if (needsVideoPermission) {
+            Spacer(Modifier.height(20.dp))
+            Button(
+                onClick = onRequestVideoPermission,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AccentWhite,
+                    contentColor = AmoledBlack,
+                ),
+            ) {
+                Text(
+                    text = "Grant Video Access",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+        } else {
+            Spacer(Modifier.height(28.dp))
+        }
         OutlinedButton(
             onClick = onOpenSettings,
             modifier = Modifier
