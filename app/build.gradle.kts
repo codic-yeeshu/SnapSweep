@@ -10,15 +10,31 @@ android {
     applicationId = "com.snapsweep.app"
     minSdk = 30
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0.0"
+    versionCode = providers.gradleProperty("versionCode").orNull?.toInt() ?: 1
+    versionName = providers.gradleProperty("versionName").orNull ?: "1.0.0"
+  }
+
+  val releaseKeystorePath = providers.environmentVariable("SIGNING_KEYSTORE_PATH").orNull
+  if (!releaseKeystorePath.isNullOrBlank()) {
+    signingConfigs {
+      create("release") {
+        storeFile = file(releaseKeystorePath)
+        storePassword = providers.environmentVariable("SIGNING_STORE_PASSWORD").orNull
+        keyAlias = providers.environmentVariable("SIGNING_KEY_ALIAS").orNull
+        keyPassword = providers.environmentVariable("SIGNING_KEY_PASSWORD").orNull
+      }
+    }
   }
 
   buildTypes {
     release {
       isMinifyEnabled = true
       isShrinkResources = true
-      signingConfig = signingConfigs.getByName("debug")
+      signingConfig = if (!releaseKeystorePath.isNullOrBlank()) {
+        signingConfigs.getByName("release")
+      } else {
+        signingConfigs.getByName("debug")
+      }
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
   }
