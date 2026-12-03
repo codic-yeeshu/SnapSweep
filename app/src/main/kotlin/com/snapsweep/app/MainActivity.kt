@@ -115,7 +115,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class MediaAccessState(
+internal data class MediaAccessState(
     val hasImagesFull: Boolean,
     val hasVideosFull: Boolean,
     val hasLimitedVisual: Boolean,
@@ -126,11 +126,14 @@ private data class MediaAccessState(
     val isLimitedOnly: Boolean
         get() = hasLimitedVisual && !hasImagesFull && !hasVideosFull
 
-    fun needsVideoPermission(filter: MediaFilter): Boolean =
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            filter != MediaFilter.PHOTOS_ONLY &&
-            !hasVideosFull &&
-            !hasLimitedVisual
+    // On Android 14+, granting READ_MEDIA_IMAGES also grants READ_MEDIA_VISUAL_USER_SELECTED,
+    // so check !hasVideosFull directly rather than gating on !hasLimitedVisual.
+    fun needsVideoPermission(
+        filter: MediaFilter,
+        sdkInt: Int = Build.VERSION.SDK_INT,
+    ): Boolean = sdkInt >= Build.VERSION_CODES.TIRAMISU &&
+        filter != MediaFilter.PHOTOS_ONLY &&
+        !hasVideosFull
 }
 
 @Composable
@@ -146,7 +149,6 @@ private fun SnapSweepRoot(
 
     var accessState by remember { mutableStateOf(checkMediaAccess(context)) }
     var hasRequestedPermissionOnce by remember { mutableStateOf(false) }
-    var hasRequestedVideoPermissionOnce by remember { mutableStateOf(false) }
     var isAppResumed by remember { mutableStateOf(true) }
 
     val requiredPermissions = remember {
@@ -163,6 +165,22 @@ private fun SnapSweepRoot(
             else -> arrayOf(
                 Manifest.permission.READ_EXTERNAL_STORAGE,
             )
+        }
+    }
+
+    val photoPermission = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_IMAGES
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+    }
+
+    val videoPermission = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_VIDEO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
         }
     }
 
@@ -185,23 +203,36 @@ private fun SnapSweepRoot(
         }
     }
 
-    val requestVideoPermission: () -> Unit = {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val videoPermanentlyDenied = hasRequestedVideoPermissionOnce &&
-                activity != null &&
-                !ActivityCompat.shouldShowRequestPermissionRationale(
-                    activity,
-                    Manifest.permission.READ_MEDIA_VIDEO,
-                )
-            if (videoPermanentlyDenied) {
-                openAppSettings()
-            } else {
-                hasRequestedVideoPermissionOnce = true
-                permissionLauncher.launch(requiredPermissions)
-            }
-        } else {
-            permissionLauncher.launch(requiredPermissions)
+    val photoPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val newState = checkMediaAccess(context)
+        accessState = newState
+        if (granted || newState.hasImagesFull) {
+            viewModel.loadPhotos()
+        } else if (activity != null && !ActivityCompat.shouldShowRequestPermissionRationale(activity, photoPermission)) {
+            openAppSettings()
         }
+    }
+
+    val videoPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val newState = checkMediaAccess(context)
+        accessState = newState
+        if (granted || newState.hasVideosFull) {
+            viewModel.loadPhotos()
+        } else if (activity != null && !ActivityCompat.shouldShowRequestPermissionRationale(activity, videoPermission)) {
+            openAppSettings()
+        }
+    }
+
+    val requestPhotoPermission: () -> Unit = {
+        photoPermissionLauncher.launch(photoPermission)
+    }
+
+    val requestVideoPermission: () -> Unit = {
+        videoPermissionLauncher.launch(videoPermission)
     }
 
     val trashLauncher = rememberLauncherForActivityResult(
@@ -293,8 +324,12 @@ private fun SnapSweepRoot(
                     SettingsScreen(
                         settings = uiState.settings,
                         folders = uiState.folders,
-                        needsVideoPermission = needsVideoPermission,
+                        hasPhotoAccess = accessState.hasImagesFull,
+                        hasVideoAccess = accessState.hasVideosFull,
+                        isLimitedAccess = accessState.isLimitedOnly,
+                        onRequestPhotoPermission = requestPhotoPermission,
                         onRequestVideoPermission = requestVideoPermission,
+                        onOpenAppSettings = openAppSettings,
                         onMediaFilterChange = viewModel::setMediaFilter,
                         onAutoplayVideosChange = viewModel::setAutoplayVideos,
                         onStartVideosMutedChange = viewModel::setStartVideosMuted,

@@ -20,8 +20,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -68,8 +70,12 @@ import kotlin.math.roundToInt
 fun SettingsScreen(
     settings: AppSettings,
     folders: List<FolderInfo>,
-    needsVideoPermission: Boolean,
+    hasPhotoAccess: Boolean,
+    hasVideoAccess: Boolean,
+    isLimitedAccess: Boolean,
+    onRequestPhotoPermission: () -> Unit,
     onRequestVideoPermission: () -> Unit,
+    onOpenAppSettings: () -> Unit,
     onMediaFilterChange: (MediaFilter) -> Unit,
     onAutoplayVideosChange: (Boolean) -> Unit,
     onStartVideosMutedChange: (Boolean) -> Unit,
@@ -148,20 +154,27 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f),
                         )
                     }
+                }
+            }
 
-                    if (needsVideoPermission) {
-                        OutlinedButton(
-                            onClick = onRequestVideoPermission,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Text(
-                                text = "Grant Video Access",
-                                color = AccentWhite,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
+            // Permissions Section (separate controls for Photos & Videos access)
+            item {
+                SettingsCard(title = "Permissions") {
+                    PermissionAccessRow(
+                        title = "Photos access",
+                        isGranted = hasPhotoAccess,
+                        isLimited = isLimitedAccess,
+                        onAllowClick = onRequestPhotoPermission,
+                        onManageClick = onOpenAppSettings,
+                    )
+                    HorizontalDivider(color = SurfaceBorder)
+                    PermissionAccessRow(
+                        title = "Videos access",
+                        isGranted = hasVideoAccess,
+                        isLimited = isLimitedAccess,
+                        onAllowClick = onRequestVideoPermission,
+                        onManageClick = onOpenAppSettings,
+                    )
                 }
             }
 
@@ -431,6 +444,68 @@ fun SettingsScreen(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun PermissionAccessRow(
+    title: String,
+    isGranted: Boolean,
+    isLimited: Boolean,
+    onAllowClick: () -> Unit,
+    onManageClick: () -> Unit,
+) {
+    val statusText = when {
+        isGranted -> "Allowed"
+        isLimited -> "Selected only"
+        else -> "Not allowed"
+    }
+    val statusColor = when {
+        isGranted -> KeepGreen
+        isLimited -> TextSecondary
+        else -> TrashRed
+    }
+    val actionLabel = when {
+        isGranted -> "Manage"
+        isLimited -> "Allow all"
+        else -> "Allow"
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = statusText,
+                color = statusColor,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        FilledTonalButton(
+            onClick = if (isGranted) onManageClick else onAllowClick,
+            shape = RoundedCornerShape(50),
+            colors = ButtonDefaults.filledTonalButtonColors(
+                containerColor = if (isGranted) SurfaceDark else AccentWhite,
+                contentColor = if (isGranted) TextPrimary else AmoledBlack,
+            ),
+        ) {
+            Text(
+                text = actionLabel,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
     }
 }
 
