@@ -1,5 +1,6 @@
 package com.snapsweep.app.viewmodel
 
+import com.snapsweep.app.MediaAccessState
 import com.snapsweep.app.data.PhotoDecisionStore
 import com.snapsweep.app.data.PhotoSource
 import com.snapsweep.app.data.SettingsStore
@@ -429,6 +430,25 @@ class SnapSweepViewModelTest {
         assertEquals("1x", formatPlaybackSpeed(1.0f))
         assertEquals("1.5x", formatPlaybackSpeed(1.5f))
         assertEquals("2x", formatPlaybackSpeed(2.0f))
+    }
+
+    @Test
+    fun mediaAccessState_android14ImagesOnlyUpgradeStillNeedsVideoPermission() {
+        // Android 14+ grants READ_MEDIA_VISUAL_USER_SELECTED alongside READ_MEDIA_IMAGES.
+        val upgradedFromV1 = MediaAccessState(
+            hasImagesFull = true,
+            hasVideosFull = false,
+            hasLimitedVisual = true,
+        )
+        assertTrue(upgradedFromV1.hasAnyAccess)
+        assertFalse(upgradedFromV1.isLimitedOnly)
+        assertTrue(upgradedFromV1.needsVideoPermission(MediaFilter.BOTH, sdkInt = 34))
+        assertTrue(upgradedFromV1.needsVideoPermission(MediaFilter.VIDEOS_ONLY, sdkInt = 34))
+        assertFalse(upgradedFromV1.needsVideoPermission(MediaFilter.PHOTOS_ONLY, sdkInt = 34))
+
+        val fullAccess = upgradedFromV1.copy(hasVideosFull = true)
+        assertFalse(fullAccess.needsVideoPermission(MediaFilter.BOTH, sdkInt = 34))
+        assertFalse(fullAccess.needsVideoPermission(MediaFilter.VIDEOS_ONLY, sdkInt = 34))
     }
 
     private fun createViewModel(
