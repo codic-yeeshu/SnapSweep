@@ -1,5 +1,11 @@
 package com.snapsweep.app.ui.settings
 
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -13,16 +19,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -41,13 +51,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.snapsweep.app.data.GitHubUpdateChecker
+import com.snapsweep.app.data.ReleaseInfo
 import com.snapsweep.app.domain.AppSettings
 import com.snapsweep.app.domain.FolderInfo
 import com.snapsweep.app.domain.MediaFilter
@@ -63,6 +78,7 @@ import com.snapsweep.app.ui.theme.SurfaceElevated
 import com.snapsweep.app.ui.theme.TextPrimary
 import com.snapsweep.app.ui.theme.TextSecondary
 import com.snapsweep.app.ui.theme.TrashRed
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -412,6 +428,11 @@ fun SettingsScreen(
                         )
                     }
                 }
+            }
+
+            // App Updates Section (checks GitHub Releases and opens APK download in browser)
+            item {
+                AppUpdatesCard()
                 Spacer(Modifier.height(24.dp))
             }
         }
@@ -599,4 +620,165 @@ private fun OptionChip(
             labelColor = TextSecondary,
         ),
     )
+}
+
+private sealed interface UpdateCheckUiState {
+    data object Idle : UpdateCheckUiState
+    data object Checking : UpdateCheckUiState
+    data object UpToDate : UpdateCheckUiState
+    data class UpdateAvailable(val release: ReleaseInfo) : UpdateCheckUiState
+    data class Error(val message: String) : UpdateCheckUiState
+}
+
+@Composable
+private fun AppUpdatesCard() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val installedVersion = remember(context) { readInstalledVersionName(context) }
+    var updateState by remember { mutableStateOf<UpdateCheckUiState>(UpdateCheckUiState.Idle) }
+
+    SettingsCard(title = "App Updates") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Installed version",
+                color = TextSecondary,
+                fontSize = 13.sp,
+            )
+            Text(
+                text = "v$installedVersion",
+                color = TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+
+        when (val state = updateState) {
+            UpdateCheckUiState.Idle -> Unit
+            UpdateCheckUiState.Checking -> Unit
+            UpdateCheckUiState.UpToDate -> {
+                Text(
+                    text = "You're on the latest version.",
+                    color = KeepGreen,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+            is UpdateCheckUiState.Error -> {
+                Text(
+                    text = state.message,
+                    color = TrashRed,
+                    fontSize = 12.sp,
+                )
+            }
+            is UpdateCheckUiState.UpdateAvailable -> {
+                val release = state.release
+                val sizeLabel = if (release.apkSizeBytes > 0L) {
+                    " (${formatFileSize(release.apkSizeBytes)})"
+                } else {
+                    ""
+                }
+                HorizontalDivider(color = SurfaceBorder)
+                Text(
+                    text = "Update available: ${release.tagName}$sizeLabel",
+                    color = KeepGreen,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (release.releaseNotes.isNotBlank()) {
+                    Text(
+                        text = release.releaseNotes,
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Button(
+                    onClick = {
+                        runCatching {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(release.downloadUrl))
+                            context.startActivity(intent)
+                        }.onFailure {
+                            Toast.makeText(context, "Unable to open browser", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = KeepGreen,
+                        contentColor = AmoledBlack,
+                    ),
+                ) {
+                    Text(
+                        text = "Download Update in Browser",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+
+        val isChecking = updateState is UpdateCheckUiState.Checking
+        OutlinedButton(
+            onClick = {
+                if (isChecking) return@OutlinedButton
+                updateState = UpdateCheckUiState.Checking
+                scope.launch {
+                    GitHubUpdateChecker.fetchLatestRelease()
+                        .onSuccess { release ->
+                            updateState = if (GitHubUpdateChecker.isNewerVersion(release.versionName, installedVersion)) {
+                                UpdateCheckUiState.UpdateAvailable(release)
+                            } else {
+                                UpdateCheckUiState.UpToDate
+                            }
+                        }
+                        .onFailure {
+                            updateState = UpdateCheckUiState.Error(
+                                "Couldn't check for updates. Check your internet connection and try again.",
+                            )
+                        }
+                }
+            },
+            enabled = !isChecking,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            if (isChecking) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = TextPrimary,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Checking…",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            } else {
+                Text(
+                    text = "Check for Updates",
+                    color = AccentWhite,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+private fun readInstalledVersionName(context: Context): String {
+    return runCatching {
+        val pm = context.packageManager
+        val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(context.packageName, 0)
+        }
+        pkgInfo.versionName ?: "1.0.0"
+    }.getOrDefault("1.0.0")
 }
