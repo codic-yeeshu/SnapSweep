@@ -6,12 +6,14 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,6 +29,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -107,9 +110,27 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     var showResetDialog by remember { mutableStateOf(false) }
+    var showFoldersScreen by remember { mutableStateOf(false) }
     var sliderValue by remember(settings.batchSize) { mutableFloatStateOf(settings.batchSize.toFloat()) }
 
     val includedFolderCount = folders.count { it.bucketId !in settings.excludedBucketIds }
+
+    BackHandler(enabled = showFoldersScreen) {
+        showFoldersScreen = false
+    }
+
+    if (showFoldersScreen) {
+        FolderSelectionScreen(
+            folders = folders,
+            excludedBucketIds = settings.excludedBucketIds,
+            onToggleFolder = onToggleFolder,
+            onSelectAllFolders = onSelectAllFolders,
+            onDeselectAllFolders = onDeselectAllFolders,
+            onBack = { showFoldersScreen = false },
+            modifier = modifier,
+        )
+        return
+    }
 
     Column(
         modifier = modifier
@@ -329,45 +350,179 @@ fun SettingsScreen(
                 }
             }
 
-            // Folders Header
+            // Folders Section (opens dedicated folder picker screen)
             item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "Folders ($includedFolderCount/${folders.size})",
-                        color = TextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = onSelectAllFolders) {
-                            Text("All", color = TextPrimary, fontSize = 13.sp)
+                val folderSummary = when {
+                    folders.isEmpty() -> "No matching media folders found"
+                    includedFolderCount == folders.size -> "All ${folders.size} folders selected"
+                    includedFolderCount == 0 -> "No folders selected"
+                    else -> "$includedFolderCount of ${folders.size} folders selected"
+                }
+                SettingsCard(title = "Folders") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(SurfaceDark)
+                            .clickable { showFoldersScreen = true }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Select Folders",
+                                color = TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = folderSummary,
+                                color = TextSecondary,
+                                fontSize = 12.sp,
+                            )
                         }
-                        TextButton(onClick = onDeselectAllFolders) {
-                            Text("None", color = TextSecondary, fontSize = 13.sp)
-                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = "Open folder selection",
+                            tint = TextSecondary,
+                        )
                     }
                 }
             }
 
-            // Folder List
-            if (folders.isEmpty()) {
-                item {
+            // App Updates Section (above Reset History for quick access)
+            item {
+                AppUpdatesCard()
+            }
+
+            // Lifetime Stats & Reset History
+            item {
+                SettingsCard(title = "Progress & History") {
                     Text(
-                        text = "No matching media folders found on device.",
+                        text = "Lifetime moved to Trash: ${settings.totalTrashedCount} items (${formatFileSize(settings.totalFreedBytes)})",
                         color = TextSecondary,
                         fontSize = 13.sp,
-                        modifier = Modifier.padding(horizontal = 20.dp),
+                    )
+                    HorizontalDivider(color = SurfaceBorder)
+                    Text(
+                        text = "Resetting clears your reviewed history so previously kept photos and videos reappear in your swipe queue. Items already deleted or moved to Android Trash will stay deleted.",
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                    )
+                    OutlinedButton(
+                        onClick = { showResetDialog = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text(
+                            text = "Reset Reviewed History",
+                            color = TrashRed,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+
+    if (showResetDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetDialog = false },
+            containerColor = SurfaceElevated,
+            title = { Text("Reset reviewed history?", color = TextPrimary) },
+            text = {
+                Text(
+                    text = "Previously kept photos and videos will appear in your swipe queue again. Items already moved to Android Trash are not affected.",
+                    color = TextSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showResetDialog = false
+                        onResetHistory()
+                    },
+                ) {
+                    Text("Reset", color = TrashRed, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetDialog = false }) {
+                    Text("Cancel", color = TextPrimary)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun FolderSelectionScreen(
+    folders: List<FolderInfo>,
+    excludedBucketIds: Set<String>,
+    onToggleFolder: (String) -> Unit,
+    onSelectAllFolders: () -> Unit,
+    onDeselectAllFolders: () -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val includedFolderCount = folders.count { it.bucketId !in excludedBucketIds }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(AmoledBlack)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back to Settings",
+                        tint = TextPrimary,
                     )
                 }
-            } else {
+                Text(
+                    text = "Folders ($includedFolderCount/${folders.size})",
+                    color = TextPrimary,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                TextButton(onClick = onSelectAllFolders) {
+                    Text("All", color = TextPrimary, fontSize = 13.sp)
+                }
+                TextButton(onClick = onDeselectAllFolders) {
+                    Text("None", color = TextSecondary, fontSize = 13.sp)
+                }
+            }
+        }
+
+        if (folders.isEmpty()) {
+            Text(
+                text = "No matching media folders found on device.",
+                color = TextSecondary,
+                fontSize = 14.sp,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 items(folders, key = { it.bucketId }) { folder ->
-                    val isIncluded = folder.bucketId !in settings.excludedBucketIds
+                    val isIncluded = folder.bucketId !in excludedBucketIds
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -403,68 +558,7 @@ fun SettingsScreen(
                     }
                 }
             }
-
-            // Lifetime Stats & Reset History
-            item {
-                Spacer(Modifier.height(4.dp))
-                SettingsCard(title = "Progress & History") {
-                    Text(
-                        text = "Lifetime moved to Trash: ${settings.totalTrashedCount} items (${formatFileSize(settings.totalFreedBytes)})",
-                        color = TextSecondary,
-                        fontSize = 13.sp,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    HorizontalDivider(color = SurfaceBorder)
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedButton(
-                        onClick = { showResetDialog = true },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Text(
-                            text = "Reset Reviewed History",
-                            color = TrashRed,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-            }
-
-            // App Updates Section (checks GitHub Releases and opens APK download in browser)
-            item {
-                AppUpdatesCard()
-                Spacer(Modifier.height(24.dp))
-            }
         }
-    }
-
-    if (showResetDialog) {
-        AlertDialog(
-            onDismissRequest = { showResetDialog = false },
-            containerColor = SurfaceElevated,
-            title = { Text("Reset reviewed history?", color = TextPrimary) },
-            text = {
-                Text(
-                    text = "Previously kept photos and videos will appear in your swipe queue again. Items already moved to Android Trash are not affected.",
-                    color = TextSecondary,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showResetDialog = false
-                        onResetHistory()
-                    },
-                ) {
-                    Text("Reset", color = TrashRed, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showResetDialog = false }) {
-                    Text("Cancel", color = TextPrimary)
-                }
-            },
-        )
     }
 }
 
