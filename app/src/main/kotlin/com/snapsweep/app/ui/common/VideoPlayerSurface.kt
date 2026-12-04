@@ -424,6 +424,13 @@ fun VideoPlayerViewport(
                     controller.attachTextureView(this)
                 }
             },
+            update = { view ->
+                // Keep the display awake only while this video is actively playing.
+                view.keepScreenOn = controller.isPlaying
+            },
+            onRelease = { view ->
+                view.keepScreenOn = false
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
