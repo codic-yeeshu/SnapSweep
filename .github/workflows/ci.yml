@@ -27,4 +27,4 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Run unit tests and debug build
-        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+        run: ./gradlew --no-daemon -Pkotlin.compiler.execution.strategy=in-process testDebugUnitTest assembleDebug

@@ -120,7 +120,7 @@ jobs:
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
-          ./gradlew --no-daemon testDebugUnitTest assembleRelease \
+          ./gradlew --no-daemon -Pkotlin.compiler.execution.strategy=in-process testDebugUnitTest assembleRelease \
             -PversionName="${VERSION}" \
             -PversionCode="${VERSION_CODE}"
 
