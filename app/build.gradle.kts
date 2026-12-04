@@ -82,6 +82,7 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.test.manifest)
 
   testImplementation(libs.junit)
+  testImplementation(libs.json)
   testImplementation(libs.kotlinx.coroutines.test)
 
   androidTestImplementation(libs.androidx.test.core)
