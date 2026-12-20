@@ -75,6 +75,7 @@ import com.snapsweep.app.ui.theme.SurfaceDark
 import com.snapsweep.app.ui.theme.TextPrimary
 import com.snapsweep.app.ui.theme.TextSecondary
 import com.snapsweep.app.ui.theme.TrashRed
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
@@ -115,7 +116,8 @@ fun SwipePhotoCard(
     }
 
     val widthPx = cardSize.width.toFloat().coerceAtLeast(1f)
-    val swipeThreshold = widthPx * 0.28f
+    val heightPx = cardSize.height.toFloat().coerceAtLeast(1f)
+    val swipeThreshold = widthPx * SWIPE_THRESHOLD_FRACTION
     val dragProgress = (offsetX.value / swipeThreshold).coerceIn(-1f, 1f)
 
     LaunchedEffect(dragProgress) {
@@ -125,7 +127,13 @@ fun SwipePhotoCard(
     }
 
     val cardShape = RoundedCornerShape(24.dp)
-    val rotationDegrees = if (zoomScale <= 1.02f) (offsetX.value / widthPx) * 12f else 0f
+    // Lift the leading edge upward toward top-right (Keep) or top-left (Trash) for natural one-handed flicks.
+    val rotationDegrees = if (zoomScale <= 1.02f) -(offsetX.value / widthPx) * 10f else 0f
+    val visualTranslationY = if (zoomScale <= 1.02f) {
+        offsetY.value - abs(offsetX.value) * 0.22f
+    } else {
+        offsetY.value
+    }
 
     val borderColor = when {
         dragProgress > 0.12f -> KeepGreen.copy(alpha = (dragProgress * 0.9f).coerceIn(0f, 1f))
@@ -208,7 +216,7 @@ fun SwipePhotoCard(
                                 velocityTracker.addPosition(change.uptimeMillis, change.position)
                                 scope.launch {
                                     offsetX.snapTo(offsetX.value + delta.x)
-                                    offsetY.snapTo(offsetY.value + delta.y * 0.25f)
+                                    offsetY.snapTo(offsetY.value + delta.y * 0.45f)
                                 }
                                 change.consume()
                             }
@@ -216,38 +224,59 @@ fun SwipePhotoCard(
                     }
 
                     if (didSwipeDrag && !usedMultiTouch && zoomScale <= 1.02f && !isDismissing) {
-                        val velocityX = velocityTracker.calculateVelocity().x
-                        val currentX = offsetX.value
-                        val minFlickDistance = widthPx * 0.10f
-                        val shouldKeep = currentX > swipeThreshold ||
-                            (velocityX > 900f && currentX > minFlickDistance)
-                        val shouldTrash = currentX < -swipeThreshold ||
-                            (velocityX < -900f && currentX < -minFlickDistance)
+                        val velocity = velocityTracker.calculateVelocity()
+                        val decision = resolveSwipeDecision(
+                            offsetX = offsetX.value,
+                            offsetY = offsetY.value,
+                            velocityX = velocity.x,
+                            velocityY = velocity.y,
+                            cardWidthPx = widthPx,
+                        )
 
-                        when {
-                            shouldKeep -> {
+                        when (decision) {
+                            SwipeDirection.KEEP -> {
                                 isDismissing = true
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 scope.launch {
-                                    offsetX.animateTo(
-                                        targetValue = widthPx * 1.45f,
-                                        animationSpec = tween(durationMillis = 165),
-                                    )
+                                    coroutineScope {
+                                        launch {
+                                            offsetX.animateTo(
+                                                targetValue = widthPx * 1.35f,
+                                                animationSpec = tween(durationMillis = 165),
+                                            )
+                                        }
+                                        launch {
+                                            offsetY.animateTo(
+                                                targetValue = -heightPx * 0.45f,
+                                                animationSpec = tween(durationMillis = 165),
+                                            )
+                                        }
+                                    }
                                     onSwipedKeep()
                                 }
                             }
-                            shouldTrash -> {
+                            SwipeDirection.TRASH -> {
                                 isDismissing = true
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 scope.launch {
-                                    offsetX.animateTo(
-                                        targetValue = -widthPx * 1.45f,
-                                        animationSpec = tween(durationMillis = 165),
-                                    )
+                                    coroutineScope {
+                                        launch {
+                                            offsetX.animateTo(
+                                                targetValue = -widthPx * 1.35f,
+                                                animationSpec = tween(durationMillis = 165),
+                                            )
+                                        }
+                                        launch {
+                                            offsetY.animateTo(
+                                                targetValue = -heightPx * 0.45f,
+                                                animationSpec = tween(durationMillis = 165),
+                                            )
+                                        }
+                                    }
                                     onSwipedTrash()
                                 }
                             }
-                            else -> {
+                            null -> {
                                 scope.launch {
                                     launch {
                                         offsetX.animateTo(
@@ -282,7 +311,7 @@ fun SwipePhotoCard(
             .onSizeChanged { cardSize = it }
             .graphicsLayer {
                 translationX = offsetX.value
-                translationY = offsetY.value
+                translationY = visualTranslationY
                 rotationZ = rotationDegrees
             }
             .clip(cardShape)
@@ -522,6 +551,37 @@ private fun SwipeStampBadge(
             fontWeight = FontWeight.ExtraBold,
             letterSpacing = 2.sp,
         )
+    }
+}
+
+internal enum class SwipeDirection {
+    KEEP,
+    TRASH,
+}
+
+private const val SWIPE_THRESHOLD_FRACTION = 0.22f
+private const val MIN_FLICK_DISTANCE_FRACTION = 0.08f
+private const val FLICK_VELOCITY_THRESHOLD_PX = 650f
+
+internal fun resolveSwipeDecision(
+    offsetX: Float,
+    offsetY: Float,
+    velocityX: Float,
+    velocityY: Float,
+    cardWidthPx: Float,
+): SwipeDirection? {
+    if (cardWidthPx <= 0f) return null
+    val swipeThreshold = cardWidthPx * SWIPE_THRESHOLD_FRACTION
+    val minFlickDistance = cardWidthPx * MIN_FLICK_DISTANCE_FRACTION
+    val isUpwardDiagonalFlick = velocityY < -FLICK_VELOCITY_THRESHOLD_PX && offsetY < -minFlickDistance
+    return when {
+        offsetX > swipeThreshold ||
+            (velocityX > FLICK_VELOCITY_THRESHOLD_PX && offsetX > minFlickDistance) ||
+            (isUpwardDiagonalFlick && offsetX > minFlickDistance) -> SwipeDirection.KEEP
+        offsetX < -swipeThreshold ||
+            (velocityX < -FLICK_VELOCITY_THRESHOLD_PX && offsetX < -minFlickDistance) ||
+            (isUpwardDiagonalFlick && offsetX < -minFlickDistance) -> SwipeDirection.TRASH
+        else -> null
     }
 }
 
