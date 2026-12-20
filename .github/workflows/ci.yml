@@ -1,8 +1,9 @@
 name: CI Build & Test
 
 on:
-  push:
   pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 concurrency:
