@@ -271,4 +271,27 @@ object AppIcons {
             }
         }.build()
     }
+
+    val SkipUp: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "SkipUp",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(4f, 12f)
+                lineTo(5.41f, 13.41f)
+                lineTo(11f, 7.83f)
+                verticalLineTo(20f)
+                horizontalLineTo(13f)
+                verticalLineTo(7.83f)
+                lineTo(18.58f, 13.42f)
+                lineTo(20f, 12f)
+                lineTo(12f, 4f)
+                close()
+            }
+        }.build()
+    }
 }

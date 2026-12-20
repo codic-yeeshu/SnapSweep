@@ -124,6 +124,7 @@ fun AllCaughtUpScreen(
     settings: AppSettings,
     needsVideoPermission: Boolean,
     onRequestVideoPermission: () -> Unit,
+    onReviewSkipped: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -172,6 +173,34 @@ fun AllCaughtUpScreen(
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center,
             )
+        }
+        if (stage.skippedInSessionCount > 0) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "${stage.skippedInSessionCount} skipped this session (not kept or deleted).",
+                color = TextSecondary,
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = onReviewSkipped,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AccentWhite,
+                    contentColor = AmoledBlack,
+                ),
+            ) {
+                Text(
+                    text = "Review Skipped (${stage.skippedInSessionCount})",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
         }
         if (needsVideoPermission) {
             Spacer(Modifier.height(20.dp))
