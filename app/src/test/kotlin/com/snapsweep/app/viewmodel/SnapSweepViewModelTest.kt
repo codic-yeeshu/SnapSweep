@@ -451,6 +451,96 @@ class SnapSweepViewModelTest {
         assertFalse(fullAccess.needsVideoPermission(MediaFilter.VIDEOS_ONLY, sdkInt = 34))
     }
 
+    @Test
+    fun skipItem_doesNotPersistDecision_refillsBatch_andUndoRestoresItem() = runTest(testDispatcher) {
+        val photos = (1L..4L).map { id -> makePhoto(id = id, dateMillis = id * 1000L) }
+        val source = FakePhotoSource(photos.toMutableList())
+        val decisionStore = FakePhotoDecisionStore()
+        val settingsStore = FakeSettingsStore(AppSettings(batchSize = 2))
+
+        val vm = createViewModel(source, decisionStore, settingsStore)
+        vm.loadPhotos()
+        advanceUntilIdle()
+
+        // Initial queue: [4, 3], backlog: [2, 1]
+        assertEquals(listOf(4L, 3L), (vm.uiState.value.stage as SnapSweepStage.Swiping).batchQueue.map { it.id })
+
+        // Skip photo 4 -> not written to DB, queue refills with 2
+        vm.swipeSkip()
+        advanceUntilIdle()
+
+        assertTrue(decisionStore.getAllDecisions().isEmpty())
+        val afterSkip = vm.uiState.value.stage as SnapSweepStage.Swiping
+        assertEquals(listOf(3L, 2L), afterSkip.batchQueue.map { it.id })
+        assertEquals(0, afterSkip.batchCompletedCount)
+        assertEquals(2, afterSkip.batchTargetSize)
+        assertEquals(3, afterSkip.totalRemainingCount)
+        assertTrue(afterSkip.canUndo)
+
+        // Undo restores skipped photo 4 back to top of queue
+        vm.undoLastSwipe()
+        advanceUntilIdle()
+
+        val afterUndo = vm.uiState.value.stage as SnapSweepStage.Swiping
+        assertEquals(listOf(4L, 3L), afterUndo.batchQueue.map { it.id })
+        assertEquals(4, afterUndo.totalRemainingCount)
+        assertFalse(afterUndo.canUndo)
+    }
+
+    @Test
+    fun skipAllItems_reachesAllCaughtUp_andReviewSkippedRestoresQueue() = runTest(testDispatcher) {
+        val photos = (1L..2L).map { id -> makePhoto(id = id, dateMillis = id * 1000L) }
+        val source = FakePhotoSource(photos.toMutableList())
+        val decisionStore = FakePhotoDecisionStore()
+        val settingsStore = FakeSettingsStore(AppSettings(batchSize = 5))
+
+        val vm = createViewModel(source, decisionStore, settingsStore)
+        vm.loadPhotos()
+        advanceUntilIdle()
+
+        vm.swipeSkip()
+        vm.swipeSkip()
+        advanceUntilIdle()
+
+        val caughtUp = vm.uiState.value.stage as SnapSweepStage.AllCaughtUp
+        assertEquals(2, caughtUp.skippedInSessionCount)
+        assertTrue(decisionStore.getAllDecisions().isEmpty())
+
+        vm.reviewSkippedItems()
+        advanceUntilIdle()
+
+        val restored = vm.uiState.value.stage as SnapSweepStage.Swiping
+        assertEquals(listOf(2L, 1L), restored.batchQueue.map { it.id })
+    }
+
+    @Test
+    fun skipLastItemAfterDecision_entersBatchReviewAndUndoRestoresSkippedItem() = runTest(testDispatcher) {
+        val photos = (1L..2L).map { id -> makePhoto(id = id, dateMillis = id * 1000L) }
+        val source = FakePhotoSource(photos.toMutableList())
+        val decisionStore = FakePhotoDecisionStore()
+        val settingsStore = FakeSettingsStore(AppSettings(batchSize = 5))
+
+        val vm = createViewModel(source, decisionStore, settingsStore)
+        vm.loadPhotos()
+        advanceUntilIdle()
+
+        vm.swipeKeep()
+        vm.swipeSkip()
+        advanceUntilIdle()
+
+        val review = vm.uiState.value.stage as SnapSweepStage.BatchReview
+        assertEquals(1, review.batchCompletedCount)
+        assertTrue(review.stagedItems.isEmpty())
+
+        vm.undoLastSwipe()
+        advanceUntilIdle()
+
+        val backToSwiping = vm.uiState.value.stage as SnapSweepStage.Swiping
+        assertEquals(listOf(1L), backToSwiping.batchQueue.map { it.id })
+        assertEquals(1, backToSwiping.batchCompletedCount)
+        assertTrue(backToSwiping.canUndo)
+    }
+
     private fun createViewModel(
         source: FakePhotoSource,
         decisionStore: FakePhotoDecisionStore,

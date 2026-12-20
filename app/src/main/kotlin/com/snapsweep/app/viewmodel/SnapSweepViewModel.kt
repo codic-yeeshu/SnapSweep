@@ -53,6 +53,7 @@ sealed interface SnapSweepStage {
     data class AllCaughtUp(
         val totalReviewedKeptCount: Int,
         val hasExcludedFolders: Boolean,
+        val skippedInSessionCount: Int = 0,
     ) : SnapSweepStage
 }
 
@@ -84,7 +85,15 @@ class SnapSweepViewModel(
     private val _trashRequests = MutableSharedFlow<PendingTrashRequest>(extraBufferCapacity = 1)
     val trashRequests: SharedFlow<PendingTrashRequest> = _trashRequests.asSharedFlow()
 
+    private sealed interface SessionAction {
+        data class Decided(val mediaId: Long) : SessionAction
+        data class Skipped(val photo: PhotoItem) : SessionAction
+    }
+
     private val photoCache = LinkedHashMap<Long, PhotoItem>()
+    private val skippedIds = LinkedHashSet<Long>()
+    private val unreviewedBacklog = ArrayDeque<PhotoItem>()
+    private val sessionActionStack = ArrayDeque<SessionAction>()
     private var pendingCommit: PendingTrashRequest? = null
     private var lastDecisionTimestamp: Long = 0L
 
@@ -111,11 +120,64 @@ class SnapSweepViewModel(
         recordTopSwipe(DecisionStatus.STAGED_DELETE)
     }
 
+    fun swipeSkip() {
+        val currentStage = _uiState.value.stage as? SnapSweepStage.Swiping ?: return
+        val photo = currentStage.batchQueue.firstOrNull() ?: return
+
+        photoCache[photo.id] = photo
+        skippedIds.add(photo.id)
+        sessionActionStack.addLast(SessionAction.Skipped(photo))
+
+        val remainingQueue = currentStage.batchQueue.drop(1)
+        val nextQueue = if (unreviewedBacklog.isNotEmpty()) {
+            remainingQueue + unreviewedBacklog.removeFirst()
+        } else {
+            remainingQueue
+        }
+        val newTotalRemaining = (currentStage.totalRemainingCount - 1).coerceAtLeast(0)
+        val settings = settingsStore.settings.value
+        val newTargetSize = minOf(settings.batchSize, currentStage.batchCompletedCount + newTotalRemaining)
+
+        if (nextQueue.isNotEmpty()) {
+            _uiState.update { state ->
+                state.copy(
+                    stage = currentStage.copy(
+                        batchQueue = nextQueue,
+                        batchTargetSize = newTargetSize,
+                        totalRemainingCount = newTotalRemaining,
+                        canUndo = true,
+                    ),
+                )
+            }
+        } else {
+            viewModelScope.launch {
+                if (currentStage.batchCompletedCount > 0 || currentStage.stagedCountInBatch > 0) {
+                    enterBatchReview(
+                        batchCompletedCount = currentStage.batchCompletedCount,
+                        hasMorePhotosAfterBatch = false,
+                    )
+                } else {
+                    rebuildStateFromStorage()
+                }
+            }
+        }
+    }
+
+    fun reviewSkippedItems() {
+        if (skippedIds.isEmpty()) return
+        skippedIds.clear()
+        sessionActionStack.clear()
+        viewModelScope.launch {
+            rebuildStateFromStorage()
+        }
+    }
+
     private fun recordTopSwipe(status: DecisionStatus) {
         val currentStage = _uiState.value.stage as? SnapSweepStage.Swiping ?: return
         val photo = currentStage.batchQueue.firstOrNull() ?: return
 
         photoCache[photo.id] = photo
+        sessionActionStack.addLast(SessionAction.Decided(photo.id))
         val timestamp = nextMonotonicTimestamp()
         val remainingQueue = currentStage.batchQueue.drop(1)
         val newCompleted = currentStage.batchCompletedCount + 1
@@ -161,6 +223,60 @@ class SnapSweepViewModel(
         val stage = _uiState.value.stage
         if (stage !is SnapSweepStage.Swiping && stage !is SnapSweepStage.BatchReview) return
 
+        val lastAction = sessionActionStack.lastOrNull()
+        if (lastAction is SessionAction.Skipped) {
+            sessionActionStack.removeLast()
+            skippedIds.remove(lastAction.photo.id)
+            val restoredPhoto = lastAction.photo
+            val settings = settingsStore.settings.value
+
+            when (stage) {
+                is SnapSweepStage.Swiping -> {
+                    val maxSlots = (settings.batchSize - stage.batchCompletedCount).coerceAtLeast(1)
+                    val combined = listOf(restoredPhoto) + stage.batchQueue
+                    val trimmedQueue = if (combined.size > maxSlots) {
+                        unreviewedBacklog.addFirst(combined.last())
+                        combined.dropLast(1)
+                    } else {
+                        combined
+                    }
+                    val newTotalRemaining = stage.totalRemainingCount + 1
+                    val newTargetSize = minOf(settings.batchSize, stage.batchCompletedCount + newTotalRemaining)
+                    _uiState.update { state ->
+                        state.copy(
+                            stage = stage.copy(
+                                batchQueue = trimmedQueue,
+                                batchTargetSize = newTargetSize,
+                                totalRemainingCount = newTotalRemaining,
+                                canUndo = stage.batchCompletedCount > 0 || sessionActionStack.isNotEmpty(),
+                            ),
+                        )
+                    }
+                }
+                is SnapSweepStage.BatchReview -> {
+                    val newTargetSize = minOf(settings.batchSize, stage.batchCompletedCount + 1)
+                        .coerceAtLeast(stage.batchCompletedCount + 1)
+                    _uiState.update { state ->
+                        state.copy(
+                            stage = SnapSweepStage.Swiping(
+                                batchQueue = listOf(restoredPhoto),
+                                batchCompletedCount = stage.batchCompletedCount,
+                                batchTargetSize = newTargetSize,
+                                totalRemainingCount = 1,
+                                stagedCountInBatch = stage.stagedItems.size,
+                                canUndo = stage.batchCompletedCount > 0 || sessionActionStack.isNotEmpty(),
+                            ),
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        if (lastAction is SessionAction.Decided) {
+            sessionActionStack.removeLast()
+        }
+
         viewModelScope.launch {
             val currentBatch = decisionStore.getCurrentBatchDecisions()
             val latest = currentBatch.firstOrNull() ?: return@launch
@@ -179,6 +295,7 @@ class SnapSweepViewModel(
             val updatedBatch = currentBatch.drop(1)
             val newCompletedCount = updatedBatch.size
             val newStagedCount = updatedBatch.count { it.status == DecisionStatus.STAGED_DELETE }
+            val hasUndoableHistory = newCompletedCount > 0 || sessionActionStack.isNotEmpty()
 
             when (stage) {
                 is SnapSweepStage.Swiping -> {
@@ -190,7 +307,7 @@ class SnapSweepViewModel(
                                 batchCompletedCount = newCompletedCount,
                                 totalRemainingCount = stage.totalRemainingCount + 1,
                                 stagedCountInBatch = newStagedCount,
-                                canUndo = newCompletedCount > 0,
+                                canUndo = hasUndoableHistory,
                             ),
                         )
                     }
@@ -208,7 +325,7 @@ class SnapSweepViewModel(
                                     .coerceAtLeast(newCompletedCount + 1),
                                 totalRemainingCount = remainingTotal,
                                 stagedCountInBatch = newStagedCount,
-                                canUndo = newCompletedCount > 0,
+                                canUndo = hasUndoableHistory,
                             ),
                         )
                     }
@@ -240,6 +357,7 @@ class SnapSweepViewModel(
         if (toTrash.isEmpty()) {
             // Zero photos to trash — skip system confirmation prompt and load next batch!
             viewModelScope.launch {
+                sessionActionStack.clear()
                 decisionStore.finalizeCurrentBatch(
                     trashedIds = emptyList(),
                     rescuedIds = rescuedIds,
@@ -276,6 +394,7 @@ class SnapSweepViewModel(
         }
 
         viewModelScope.launch {
+            sessionActionStack.clear()
             val trashedIds = request.photosToTrash.map { it.id }
             val freedBytes = request.photosToTrash.sumOf { it.sizeBytes }
             settingsStore.recordTrashedStats(count = trashedIds.size, freedBytes = freedBytes)
@@ -364,6 +483,9 @@ class SnapSweepViewModel(
         viewModelScope.launch {
             decisionStore.clearAll()
             photoCache.clear()
+            skippedIds.clear()
+            unreviewedBacklog.clear()
+            sessionActionStack.clear()
             _uiState.update { it.copy(isSettingsOpen = false, statusMessage = "Reviewed history reset") }
             rebuildStateFromStorage()
         }
@@ -420,8 +542,10 @@ class SnapSweepViewModel(
         val currentBatchDecisions = activeDecisions.filter { it.inCurrentBatch }
         val batchCompletedCount = currentBatchDecisions.size
 
-        val unreviewedPhotos = matchingPhotos.filterNot { it.id in decidedIds }
+        val unreviewedPhotos = matchingPhotos.filterNot { it.id in decidedIds || it.id in skippedIds }
+        val skippedMatchingCount = matchingPhotos.count { it.id in skippedIds && it.id !in decidedIds }
 
+        unreviewedBacklog.clear()
         val nextStage: SnapSweepStage = when {
             // Finished a batch (or ran out of unreviewed photos while staged deletions exist)
             batchCompletedCount >= settings.batchSize -> {
@@ -450,11 +574,13 @@ class SnapSweepViewModel(
                 SnapSweepStage.AllCaughtUp(
                     totalReviewedKeptCount = activeDecisions.count { it.status == DecisionStatus.KEPT },
                     hasExcludedFolders = settings.excludedBucketIds.isNotEmpty(),
+                    skippedInSessionCount = skippedMatchingCount,
                 )
             }
             else -> {
                 val remainingSlotsInBatch = (settings.batchSize - batchCompletedCount).coerceAtLeast(1)
                 val batchQueue = unreviewedPhotos.take(remainingSlotsInBatch)
+                unreviewedBacklog.addAll(unreviewedPhotos.drop(remainingSlotsInBatch))
                 val targetSize = minOf(settings.batchSize, batchCompletedCount + unreviewedPhotos.size)
                 SnapSweepStage.Swiping(
                     batchQueue = batchQueue,
@@ -462,7 +588,7 @@ class SnapSweepViewModel(
                     batchTargetSize = targetSize,
                     totalRemainingCount = unreviewedPhotos.size,
                     stagedCountInBatch = validStagedPhotos.size,
-                    canUndo = batchCompletedCount > 0,
+                    canUndo = batchCompletedCount > 0 || sessionActionStack.isNotEmpty(),
                 )
             }
         }
@@ -486,10 +612,12 @@ class SnapSweepViewModel(
         val allDecisions = decisionStore.getAllDecisions()
         val decidedIds = allDecisions.map { it.mediaId }.toSet()
         val currentBatch = allDecisions.filter { it.inCurrentBatch }
-        val unreviewed = matchingPhotos.filterNot { it.id in decidedIds }
+        val unreviewed = matchingPhotos.filterNot { it.id in decidedIds || it.id in skippedIds }
         val restOfUnreviewed = unreviewed.filterNot { it.id == topPhoto.id }
         val remainingSlots = (settings.batchSize - currentBatch.size - 1).coerceAtLeast(0)
         val queue = listOf(topPhoto) + restOfUnreviewed.take(remainingSlots)
+        unreviewedBacklog.clear()
+        unreviewedBacklog.addAll(restOfUnreviewed.drop(remainingSlots))
         val totalRemaining = 1 + restOfUnreviewed.size
         val targetSize = minOf(settings.batchSize, currentBatch.size + totalRemaining)
 
@@ -501,7 +629,7 @@ class SnapSweepViewModel(
                     batchTargetSize = targetSize,
                     totalRemainingCount = totalRemaining,
                     stagedCountInBatch = allDecisions.count { it.status == DecisionStatus.STAGED_DELETE },
-                    canUndo = currentBatch.isNotEmpty(),
+                    canUndo = currentBatch.isNotEmpty() || sessionActionStack.isNotEmpty(),
                 ),
             )
         }

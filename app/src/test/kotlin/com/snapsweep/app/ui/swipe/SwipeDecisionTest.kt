@@ -45,12 +45,24 @@ class SwipeDecisionTest {
     }
 
     @Test
-    fun straightVerticalFlickOrSmallJitter_snapsBackWithoutAction() {
+    fun straightUpDragOrFlick_skipsItem() {
+        assertEquals(
+            SwipeDirection.SKIP,
+            resolveSwipeDecision(offsetX = 15f, offsetY = -300f, velocityX = 20f, velocityY = 0f, cardWidthPx = cardWidth, cardHeightPx = 1500f),
+        )
+        assertEquals(
+            SwipeDirection.SKIP,
+            resolveSwipeDecision(offsetX = 20f, offsetY = -120f, velocityX = 50f, velocityY = -900f, cardWidthPx = cardWidth, cardHeightPx = 1500f),
+        )
+    }
+
+    @Test
+    fun downwardDragOrSmallJitter_snapsBackWithoutAction() {
         assertNull(
-            resolveSwipeDecision(offsetX = 20f, offsetY = -200f, velocityX = 50f, velocityY = -900f, cardWidthPx = cardWidth),
+            resolveSwipeDecision(offsetX = 10f, offsetY = 300f, velocityX = 0f, velocityY = 900f, cardWidthPx = cardWidth, cardHeightPx = 1500f),
         )
         assertNull(
-            resolveSwipeDecision(offsetX = 60f, offsetY = -30f, velocityX = 200f, velocityY = -100f, cardWidthPx = cardWidth),
+            resolveSwipeDecision(offsetX = 60f, offsetY = -30f, velocityX = 200f, velocityY = -100f, cardWidthPx = cardWidth, cardHeightPx = 1500f),
         )
         assertNull(
             resolveSwipeDecision(offsetX = 0f, offsetY = 0f, velocityX = 1000f, velocityY = -1000f, cardWidthPx = 0f),

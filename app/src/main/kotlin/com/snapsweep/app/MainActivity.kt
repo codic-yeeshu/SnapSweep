@@ -359,6 +359,7 @@ private fun SnapSweepRoot(
                             onRequestVideoPermission = requestVideoPermission,
                             onSwipedKeep = viewModel::swipeKeep,
                             onSwipedTrash = viewModel::swipeTrash,
+                            onSwipedSkip = viewModel::swipeSkip,
                             onUndo = viewModel::undoLastSwipe,
                             onOpenSettings = viewModel::openSettings,
                         )
@@ -378,6 +379,7 @@ private fun SnapSweepRoot(
                             settings = uiState.settings,
                             needsVideoPermission = needsVideoPermission,
                             onRequestVideoPermission = requestVideoPermission,
+                            onReviewSkipped = viewModel::reviewSkippedItems,
                             onOpenSettings = viewModel::openSettings,
                         )
                     }

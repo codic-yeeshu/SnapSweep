@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.imageLoader
@@ -67,12 +70,14 @@ fun SwipeScreen(
     onRequestVideoPermission: () -> Unit,
     onSwipedKeep: () -> Unit,
     onSwipedTrash: () -> Unit,
+    onSwipedSkip: () -> Unit,
     onUndo: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var topDragProgress by remember(stage.currentPhoto?.id) { mutableFloatStateOf(0f) }
+    var pendingSkipPhotoId by remember(stage.currentPhoto?.id) { mutableStateOf<Long?>(null) }
 
     // Preload the next 3 photos into Coil's cache for zero-latency 120Hz transitions.
     LaunchedEffect(stage.batchQueue) {
@@ -260,6 +265,11 @@ fun SwipeScreen(
                         isPlaybackActive = isPlaybackActive,
                         onSwipedKeep = onSwipedKeep,
                         onSwipedTrash = onSwipedTrash,
+                        onSwipedSkip = {
+                            pendingSkipPhotoId = null
+                            onSwipedSkip()
+                        },
+                        triggerSkip = pendingSkipPhotoId == currentPhoto.id,
                         onDragProgressChanged = { topDragProgress = it },
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -267,18 +277,19 @@ fun SwipeScreen(
             }
         }
 
-        // Bottom Bar: Undo button + subtle staged trash count / gesture cue
+        // Bottom Bar: Undo (left) • Skip (center) • Staged trash count / gesture cue (right)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             FilledTonalButton(
                 onClick = onUndo,
-                enabled = stage.canUndo,
+                enabled = stage.canUndo && pendingSkipPhotoId == null,
                 shape = RoundedCornerShape(50),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                 colors = ButtonDefaults.filledTonalButtonColors(
                     containerColor = SurfaceElevated,
                     contentColor = TextPrimary,
@@ -289,14 +300,51 @@ fun SwipeScreen(
                 Icon(
                     imageVector = AppIcons.Undo,
                     contentDescription = "Undo",
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(16.dp),
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(5.dp))
                 Text(
                     text = "Undo",
-                    fontSize = 14.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
+                    maxLines = 1,
                 )
+            }
+
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.Center,
+            ) {
+                FilledTonalButton(
+                    onClick = {
+                        val currentId = stage.currentPhoto?.id
+                        if (currentId != null && pendingSkipPhotoId == null) {
+                            pendingSkipPhotoId = currentId
+                        }
+                    },
+                    enabled = stage.currentPhoto != null && pendingSkipPhotoId == null,
+                    shape = RoundedCornerShape(50),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = SurfaceElevated,
+                        contentColor = TextPrimary,
+                        disabledContainerColor = SurfaceElevated.copy(alpha = 0.4f),
+                        disabledContentColor = TextMuted,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = AppIcons.SkipUp,
+                        contentDescription = "Skip",
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Skip",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
             }
 
             if (stage.stagedCountInBatch > 0) {
@@ -304,29 +352,32 @@ fun SwipeScreen(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(TrashRed.copy(alpha = 0.14f))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Delete,
                         contentDescription = null,
                         tint = TrashRed,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(15.dp),
                     )
                     Text(
-                        text = "${stage.stagedCountInBatch} queued for trash",
+                        text = "${stage.stagedCountInBatch} queued",
                         color = Color(0xFFFCA5A5),
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             } else {
                 Text(
-                    text = "← Trash  •  Keep →",
+                    text = "← Trash • Keep →",
                     color = TextMuted,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
+                    maxLines = 1,
                 )
             }
         }

@@ -86,6 +86,8 @@ fun SwipePhotoCard(
     isInteractive: Boolean,
     onSwipedKeep: () -> Unit,
     onSwipedTrash: () -> Unit,
+    onSwipedSkip: () -> Unit = {},
+    triggerSkip: Boolean = false,
     settings: AppSettings = AppSettings(),
     isPlaybackActive: Boolean = true,
     onDragProgressChanged: (Float) -> Unit = {},
@@ -98,6 +100,7 @@ fun SwipePhotoCard(
     var cardSize by remember { mutableStateOf(IntSize.Zero) }
     val offsetX = remember(photo.id) { Animatable(0f) }
     val offsetY = remember(photo.id) { Animatable(0f) }
+    val skipAlpha = remember(photo.id) { Animatable(1f) }
     var zoomScale by remember(photo.id) { mutableFloatStateOf(1f) }
     var zoomPan by remember(photo.id) { mutableStateOf(Offset.Zero) }
     var isDismissing by remember(photo.id) { mutableStateOf(false) }
@@ -119,10 +122,45 @@ fun SwipePhotoCard(
     val heightPx = cardSize.height.toFloat().coerceAtLeast(1f)
     val swipeThreshold = widthPx * SWIPE_THRESHOLD_FRACTION
     val dragProgress = (offsetX.value / swipeThreshold).coerceIn(-1f, 1f)
+    val skipProgress = if (
+        zoomScale <= 1.02f &&
+        abs(offsetX.value) <= widthPx * MIN_FLICK_DISTANCE_FRACTION &&
+        offsetY.value < 0f
+    ) {
+        (-offsetY.value / (heightPx * SKIP_VERTICAL_THRESHOLD_FRACTION)).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val cardAlpha = (skipAlpha.value * (1f - skipProgress * 0.35f)).coerceIn(0f, 1f)
+    val peekProgress = maxOf(abs(dragProgress), skipProgress, 1f - skipAlpha.value)
 
-    LaunchedEffect(dragProgress) {
+    LaunchedEffect(peekProgress) {
         if (isInteractive) {
-            onDragProgressChanged(abs(dragProgress))
+            onDragProgressChanged(peekProgress)
+        }
+    }
+
+    LaunchedEffect(triggerSkip) {
+        if (triggerSkip && isInteractive && !isDismissing) {
+            isDismissing = true
+            zoomScale = 1f
+            zoomPan = Offset.Zero
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            coroutineScope {
+                launch {
+                    offsetY.animateTo(
+                        targetValue = -heightPx * 0.72f,
+                        animationSpec = tween(durationMillis = 200),
+                    )
+                }
+                launch {
+                    skipAlpha.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(durationMillis = 200),
+                    )
+                }
+            }
+            onSwipedSkip()
         }
     }
 
@@ -216,7 +254,8 @@ fun SwipePhotoCard(
                                 velocityTracker.addPosition(change.uptimeMillis, change.position)
                                 scope.launch {
                                     offsetX.snapTo(offsetX.value + delta.x)
-                                    offsetY.snapTo(offsetY.value + delta.y * 0.45f)
+                                    val yFactor = if (abs(delta.y) > abs(delta.x) && delta.y < 0f) 0.75f else 0.45f
+                                    offsetY.snapTo(offsetY.value + delta.y * yFactor)
                                 }
                                 change.consume()
                             }
@@ -231,6 +270,7 @@ fun SwipePhotoCard(
                             velocityX = velocity.x,
                             velocityY = velocity.y,
                             cardWidthPx = widthPx,
+                            cardHeightPx = heightPx,
                         )
 
                         when (decision) {
@@ -276,6 +316,27 @@ fun SwipePhotoCard(
                                     onSwipedTrash()
                                 }
                             }
+                            SwipeDirection.SKIP -> {
+                                isDismissing = true
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch {
+                                    coroutineScope {
+                                        launch {
+                                            offsetY.animateTo(
+                                                targetValue = -heightPx * 0.72f,
+                                                animationSpec = tween(durationMillis = 200),
+                                            )
+                                        }
+                                        launch {
+                                            skipAlpha.animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = tween(durationMillis = 200),
+                                            )
+                                        }
+                                    }
+                                    onSwipedSkip()
+                                }
+                            }
                             null -> {
                                 scope.launch {
                                     launch {
@@ -313,6 +374,7 @@ fun SwipePhotoCard(
                 translationX = offsetX.value
                 translationY = visualTranslationY
                 rotationZ = rotationDegrees
+                alpha = cardAlpha
             }
             .clip(cardShape)
             .background(SurfaceDark)
@@ -408,6 +470,22 @@ fun SwipePhotoCard(
                     .align(Alignment.TopEnd)
                     .padding(24.dp)
                     .rotate(12f),
+            )
+        }
+
+        // SKIP stamp (top-center when swiping straight up or tapping Skip)
+        val skipBadgeAlpha = maxOf(
+            ((skipProgress - 0.18f) / 0.55f).coerceIn(0f, 1f),
+            if (isDismissing && skipAlpha.value < 0.99f) 1f else 0f,
+        )
+        if (skipBadgeAlpha > 0f && abs(dragProgress) <= 0.15f) {
+            SwipeStampBadge(
+                label = "SKIP",
+                color = TextPrimary,
+                alpha = skipBadgeAlpha,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 24.dp),
             )
         }
 
@@ -557,10 +635,13 @@ private fun SwipeStampBadge(
 internal enum class SwipeDirection {
     KEEP,
     TRASH,
+    SKIP,
 }
 
 private const val SWIPE_THRESHOLD_FRACTION = 0.22f
 private const val MIN_FLICK_DISTANCE_FRACTION = 0.08f
+private const val SKIP_VERTICAL_THRESHOLD_FRACTION = 0.18f
+private const val SKIP_MIN_FLICK_VERTICAL_FRACTION = 0.06f
 private const val FLICK_VELOCITY_THRESHOLD_PX = 650f
 
 internal fun resolveSwipeDecision(
@@ -569,11 +650,16 @@ internal fun resolveSwipeDecision(
     velocityX: Float,
     velocityY: Float,
     cardWidthPx: Float,
+    cardHeightPx: Float = cardWidthPx * 1.5f,
 ): SwipeDirection? {
-    if (cardWidthPx <= 0f) return null
+    if (cardWidthPx <= 0f || cardHeightPx <= 0f) return null
     val swipeThreshold = cardWidthPx * SWIPE_THRESHOLD_FRACTION
     val minFlickDistance = cardWidthPx * MIN_FLICK_DISTANCE_FRACTION
     val isUpwardDiagonalFlick = velocityY < -FLICK_VELOCITY_THRESHOLD_PX && offsetY < -minFlickDistance
+    val isStraightUpSkip = abs(offsetX) <= minFlickDistance && (
+        offsetY < -(cardHeightPx * SKIP_VERTICAL_THRESHOLD_FRACTION) ||
+            (velocityY < -FLICK_VELOCITY_THRESHOLD_PX && offsetY < -(cardHeightPx * SKIP_MIN_FLICK_VERTICAL_FRACTION))
+        )
     return when {
         offsetX > swipeThreshold ||
             (velocityX > FLICK_VELOCITY_THRESHOLD_PX && offsetX > minFlickDistance) ||
@@ -581,6 +667,7 @@ internal fun resolveSwipeDecision(
         offsetX < -swipeThreshold ||
             (velocityX < -FLICK_VELOCITY_THRESHOLD_PX && offsetX < -minFlickDistance) ||
             (isUpwardDiagonalFlick && offsetX < -minFlickDistance) -> SwipeDirection.TRASH
+        isStraightUpSkip -> SwipeDirection.SKIP
         else -> null
     }
 }
