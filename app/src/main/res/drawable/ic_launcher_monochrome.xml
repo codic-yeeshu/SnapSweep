@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Tilted photo frame + mountain/sun silhouette -->
+    <group
+        android:pivotX="53.5"
+        android:pivotY="55.5"
+        android:rotation="-12">
+
+        <!-- Upper/left/top/right frame arc (stops cleanly before sweep wave) -->
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M36.0,61.6 L36.0,43.5 Q36.0,38.0 41.5,38.0 L65.5,38.0 Q71.0,38.0 71.0,43.5 L71.0,51.2"
+            android:strokeWidth="3.3"
+            android:strokeColor="#FFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+
+        <!-- Lower frame arc beneath the sweep wave -->
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M71.0,62.4 L71.0,67.5 Q71.0,73.0 65.5,73.0 L41.5,73.0 Q37.4,73.0 36.3,69.6"
+            android:strokeWidth="3.3"
+            android:strokeColor="#FFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+
+        <!-- Sun -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M55.2,43.2 A2.7,2.7 0 1,0 55.2,48.6 A2.7,2.7 0 1,0 55.2,43.2 Z" />
+
+        <!-- Two-peak mountain silhouette with clean breathing room above sweep wave -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M40.0,58.6 L46.6,49.4 Q48.2,47.3 50.0,49.2 L56.0,55.5 L59.4,52.0 Q60.9,50.0 62.5,51.8 L66.2,55.8 L40.0,58.6 Z" />
+    </group>
+
+    <!-- Diagonal sweep wave -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30.2,72.9 C37.8,62.6 47.7,59.4 57.4,57.9 C65.9,56.6 71.8,52.0 76.2,45.2 C73.7,54.6 66.8,62.1 57.1,63.9 C47.0,65.7 38.6,68.0 30.2,72.9 Z" />
+
+    <!-- Drifting clutter pixels -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30.4,51.2 h2.4 v2.4 h-2.4 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M25.6,55.8 h2.8 v2.8 h-2.8 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30.2,57.6 h3.8 v3.8 h-3.8 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M28.4,63.4 h2.0 v2.0 h-2.0 Z" />
+
+    <!-- 4-point sparkle star -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M71.5,27.0 C72.2,31.3 74.2,33.3 78.5,34.0 C74.2,34.7 72.2,36.7 71.5,41.0 C70.8,36.7 68.8,34.7 64.5,34.0 C68.8,33.3 70.8,31.3 71.5,27.0 Z" />
+</vector>
